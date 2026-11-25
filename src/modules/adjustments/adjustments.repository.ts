@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { paginate } from '../../common/pagination';
@@ -28,8 +28,23 @@ export class AdjustmentsRepository {
     });
   }
 
-  remove(id: string) {
-    return this.prisma.adjustment.delete({ where: { uid: id } });
+  // التحويل بين مخزنين سطرين (−من المصدر، +في الوجهة) اتعملوا مع بعض. حذف سطر واحد بس
+  // كان بيسيب البضاعة ناقصة من مخزن أو زايدة في التاني — فالحذف بيشيل الاتنين.
+  async remove(id: string) {
+    const adj = await this.prisma.adjustment.findUnique({ where: { uid: id } });
+    if (!adj) throw new NotFoundException('التسوية غير موجودة. ربما تم حذفها من قبل');
+    const pair = await this.prisma.adjustment.findFirst({
+      where: {
+        id: { not: adj.id },
+        productId: adj.productId,
+        warehouseId: { not: adj.warehouseId },
+        date: adj.date,
+        createdAt: adj.createdAt,
+        qty: -adj.qty,
+      },
+    });
+    await this.prisma.adjustment.deleteMany({ where: { id: { in: pair ? [adj.id, pair.id] : [adj.id] } } });
+    return { ok: true, deleted: pair ? 2 : 1 };
   }
 
   // A transfer is two paired adjustments per item: −qty from the source, +qty into the
@@ -56,8 +71,11 @@ export class AdjustmentsRepository {
         rows.push({ date, warehouseId: to.id, productId: pid, qty: it.qty, note: note || `تحويل من ${from.name}` });
       }
       if (!rows.length) throw new BadRequestException('أضف صنفًا واحدًا على الأقل بكمية صحيحة');
-      await tx.adjustment.createMany({ data: rows });
-      return { ok: true, items: rows.length / 2 };
+      // createdAt واحد للسطرين — الحذف بيلاقي السطر التاني بيه.
+      const createdAt = new Date();
+      await tx.adjustment.createMany({ data: rows.map((r) => ({ ...r, createdAt })) });
+      // summary: سجل النشاط مالوش uid هنا يجيب منه التفاصيل، فبياخد الوصف ده.
+      return { ok: true, items: rows.length / 2, summary: `تحويل من ${from.name} إلى ${to.name} — ${rows.length / 2} صنف` };
     });
   }
 }

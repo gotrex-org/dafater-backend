@@ -76,6 +76,14 @@ export class PartiesRepository {
             },
           },
         },
+        // المرتجع بيظهر في الكشف كفاتورة مرتجع: بأصنافه، وبيفتح المرتجع نفسه.
+        return: {
+          select: {
+            uid: true,
+            no: true,
+            items: { select: { qty: true, price: true, product: { select: { name: true } } } },
+          },
+        },
       },
     });
   }

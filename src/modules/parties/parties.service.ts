@@ -139,6 +139,9 @@ export class PartiesService {
         partyName: (t as any).party?.name ?? null,
         invoiceUid: t.invoice?.uid ?? null,
         dealUid: t.deal?.uid ?? null,
+        // سطر المرتجع نفسه (مرتجع بيع/شراء) بأصنافه، وسطر الاسترداد النقدي بيفتح نفس المرتجع.
+        returnUid: (t as any).return?.uid ?? null,
+        isReturnDoc: !!(t as any).return && (t.type === 'مرتجع بيع' || t.type === 'مرتجع شراء'),
         manifestDate: shipDoc?.manifests?.[0]?.date ?? null,
         manifestNo: shipDoc?.manifests?.[0]?.no ?? null,
         manifestArrived: shipDoc?.manifests?.[0]?.driverTrips?.some((dt: any) => dt.arrivalDate != null) ?? false,
@@ -159,6 +162,8 @@ export class PartiesService {
               qty: it.qty,
               price: (t as any).party?.role === 'SUPPLIER' ? (it.buyPrice ?? it.price) : it.price,
             }))
+          : (t as any).return && (t.type === 'مرتجع بيع' || t.type === 'مرتجع شراء')
+          ? (t as any).return.items.map((it: any) => ({ name: it.product?.name ?? '', qty: it.qty, price: it.price }))
           : null,
       });
     }

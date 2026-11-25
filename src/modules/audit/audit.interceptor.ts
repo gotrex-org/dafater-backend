@@ -66,6 +66,19 @@ async function settlementSnapshot(p: PrismaService, uid: string, parts: string[]
     };
   }
 
+  // settlement/:partner/trucks[/:invoiceUid] — اختيار العربيات (فواتير شراء) أو إزالتها
+  if (section === 'trucks') {
+    const row = await p.partner.findUnique({
+      where: { uid: partnerUid ?? uid },
+      include: { trucks: { include: { invoice: { select: { no: true, date: true } } } } },
+    });
+    if (!row) return null;
+    return {
+      name: row.name,
+      selectedTrucks: row.trucks.map((t) => ({ invoiceNo: t.invoice.no, date: t.invoice.date })),
+    };
+  }
+
   if (section === 'capital') {
     // حركة واحدة بالحذف، وحالة رأس المال كلها بالإضافة (لا uid في الرد)
     if (tail) {
@@ -471,7 +484,7 @@ export class AuditInterceptor implements NestInterceptor {
 
           const summary = isDeleteTxn
             ? describeTxnDelete(snapshot)
-            : (buildSummary(entity, fullSnapshot) ?? body?.no ?? body?.name ?? body?.clientName ?? body?.driverName ?? null);
+            : (buildSummary(entity, fullSnapshot) ?? body?.no ?? body?.name ?? body?.summary ?? body?.clientName ?? body?.driverName ?? null);
           const diff = action === 'UPDATE' && before && body
             ? (entity === 'invoices' || entity === 'deals')
               ? computeInvoiceLikeDiff(entity, before, body)
