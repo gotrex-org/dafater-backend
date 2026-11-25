@@ -278,6 +278,114 @@ export class SettlementRepository {
     return { ok: true };
   }
 
+  // ------------------- العربيات (فواتير شراء، برأس المال) -------------------
+
+  /** فواتير الشراء من موردين الاسم — للاختيار كعربيات، ومعلّم على المختار للاسم ده. */
+  truckCandidates(supplierIds: number[], partnerId: number) {
+    return this.prisma.invoice.findMany({
+      where: { kind: 'PURCHASE', fake: false, partyId: { in: supplierIds } },
+      include: {
+        party: { select: { name: true } },
+        partnerTrucks: { where: { partnerId }, select: { id: true } },
+        manifests: { select: { no: true, vehicleNo: true, vehicleLabel: true }, orderBy: { id: 'asc' } },
+        items: {
+          select: { qty: true, price: true, product: { select: { service: true } } },
+        },
+      },
+      orderBy: [{ date: 'desc' }, { id: 'desc' }],
+    });
+  }
+
+  /** ids فواتير الشراء المسموح اختيارها كعربيات: من مورد الاسم وحقيقية. */
+  async truckInvoiceIdsByUid(uids: string[], supplierIds: number[]) {
+    const invoices = await this.prisma.invoice.findMany({
+      where: { uid: { in: uids }, kind: 'PURCHASE', fake: false, partyId: { in: supplierIds } },
+      select: { id: true, uid: true },
+    });
+    const map = new Map(invoices.map((i) => [i.uid, i.id]));
+    if (uids.some((u) => !map.has(u))) {
+      throw new NotFoundException('فاتورة شراء غير موجودة، أو وهمية، أو ليست من مورد هذا الاسم');
+    }
+    return map;
+  }
+
+  async addTrucks(partnerId: number, invoiceIds: number[]) {
+    const { count } = await this.prisma.partnerTruck.createMany({
+      data: invoiceIds.map((invoiceId) => ({ partnerId, invoiceId })),
+      skipDuplicates: true,
+    });
+    return count;
+  }
+
+  async removeTruck(partnerId: number, invoiceId: number) {
+    await this.prisma.partnerTruck.deleteMany({ where: { partnerId, invoiceId } });
+    return { ok: true };
+  }
+
+  /** عربيات الاسم بفواتير شرائها. فاتورة اتعملت وهمية بتفضل مختارة وبتظهر بتنبيه. */
+  trucks(partnerId: number) {
+    return this.prisma.partnerTruck.findMany({
+      where: { partnerId },
+      include: {
+        invoice: {
+          select: {
+            id: true, uid: true, no: true, date: true, currency: true, fake: true,
+            party: { select: { name: true } },
+            manifests: { select: { no: true, vehicleNo: true, vehicleLabel: true }, orderBy: { id: 'asc' } },
+            items: {
+              select: {
+                qty: true, price: true,
+                product: { select: { id: true, uid: true, name: true, unit: true, service: true } },
+              },
+              orderBy: { id: 'asc' },
+            },
+          },
+        },
+      },
+      orderBy: [{ invoice: { date: 'desc' } }, { id: 'desc' }],
+    });
+  }
+
+  /**
+   * كل حركة الأصناف دي على كل المخازن — مدخل صرف الـ FIFO (truck-fifo.ts).
+   * الفواتير الوهمية بره. الإعارة بالصافي (اللي اتعار − اللي رجع) في تاريخها.
+   */
+  async productFlows(productIds: number[]) {
+    const where = { productId: { in: productIds } };
+    const [items, returns, adjustments, loans] = await Promise.all([
+      this.prisma.invoiceItem.findMany({
+        where: { ...where, invoice: { fake: false } },
+        select: {
+          id: true, qty: true, price: true, productId: true,
+          invoice: {
+            select: {
+              id: true, uid: true, no: true, kind: true, date: true, currency: true, exchangeRate: true,
+              party: { select: { name: true } },
+            },
+          },
+        },
+        orderBy: { id: 'asc' },
+      }),
+      this.prisma.returnItem.findMany({
+        where,
+        select: { id: true, qty: true, productId: true, return: { select: { kind: true, date: true, invoiceId: true } } },
+        orderBy: { id: 'asc' },
+      }),
+      this.prisma.adjustment.findMany({ where, select: { id: true, qty: true, date: true, productId: true } }),
+      this.prisma.loan.findMany({ where, select: { id: true, qty: true, returnedQty: true, date: true, productId: true } }),
+    ]);
+    // فاتورة بيع دولار بدون سعر خاص تأخذ سعر الوكيل في تاريخها (زي saleInvoices)
+    if (items.some((i) => i.invoice.kind === 'SALE' && i.invoice.currency === 'USD' && !i.invoice.exchangeRate)) {
+      const rates = await agentRates(this.prisma);
+      for (const i of items) {
+        if (i.invoice.kind === 'SALE' && i.invoice.currency === 'USD' && !i.invoice.exchangeRate) {
+          i.invoice = { ...i.invoice, exchangeRate: rateAtDate(rates, i.invoice.date) };
+        }
+      }
+    }
+    return { items, returns, adjustments, loans };
+  }
+
   /**
    * فواتير الشراء المرشّحة للتصفية الثابتة. الفاتورة لازم تكون **من مورد الاسم
    * نفسه**، لا أي فاتورة فيها صنف من أصنافه: الصنف الواحد قد يُشترى من أكثر من

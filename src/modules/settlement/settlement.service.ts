@@ -3,6 +3,7 @@ import { BalancesService } from '../balances/balances.service';
 import { SettlementRepository } from './settlement.repository';
 import { DocKind, ItemRefInput, SettlementItemsRepository, normalizeAr } from './settlement-items.repository';
 import { LEDGER_TYPES, LedgerRow, SettlementLedgerRepository } from './settlement-ledger.repository';
+import { SettlementTrucks } from './settlement-trucks';
 import {
   CreatePartnerDto, CreatePriceListDto, PartnerUpsertDto, SelectInvoicesDto,
   SetItemWeekDto, UpdatePartnerVehicleDto, UpdatePriceListDto,
@@ -60,6 +61,7 @@ export class SettlementService {
     private items: SettlementItemsRepository,
     private ledger: SettlementLedgerRepository,
     private balances: BalancesService,
+    private trucks: SettlementTrucks,
   ) {}
 
   // ------------------------------- الأسماء -------------------------------
@@ -669,15 +671,23 @@ export class SettlementService {
       this.vehicles(partner, true),
       this.repo.capitalMovements(partner.id),
     ]);
+    const trucks = await this.trucks.compute(partner, moves);
     // نصيبه من كل فاتورة في حسابه — يتحدّث مع أي تعديل في الفواتير أو قوائم الأسعار
-    await this.syncLedger(partner);
+    await this.syncLedger(partner, undefined, trucks);
     // نجمع الخام ونقرّب مرة واحدة، حتى لا يختلف مجموع الصفوف عن الإجمالي بقروش
     const counted = list.filter((v) => v.rawShare !== null);
+    const truckShare = trucks.reduce((s, t) => s + (t.computable ? t.rawShare : 0), 0);
     const totals = {
       // رأس المال الحالي (الافتتاحي + الإضافات − النقص)، وهو ما تعرضه البطاقة
       partnerCapital: r2(partner.capital + moves.reduce((s, m) => s + m.amount, 0)),
       openingCapital: partner.capital,
-      share: r2(counted.reduce((s, v) => s + (v.rawShare ?? 0), 0)),
+      // الإجمالي = نصيب الفواتير + نصيب العربيات
+      share: r2(counted.reduce((s, v) => s + (v.rawShare ?? 0), 0) + truckShare),
+      invoiceShare: r2(counted.reduce((s, v) => s + (v.rawShare ?? 0), 0)),
+      truckShare: r2(truckShare),
+      trucks: trucks.length,
+      /** عربيات غير محسوبة (فاتورة دولار غير مسعّرة، أو أصبحت وهمية) */
+      trucksNotComputed: trucks.filter((t) => !t.computable).length,
       profit: r2(counted.reduce((s, v) => s + (v.rawProfit ?? 0), 0)),
       capital: r2(list.reduce((s, v) => s + v.rawCapital, 0)),
       sales: r2(list.reduce((s, v) => s + (v.rawSales ?? 0), 0)),
@@ -695,6 +705,72 @@ export class SettlementService {
       supplierAccount,
       // الجدول لا يحتاج تفاصيل الأصناف — تُجلب بالضغط على العربية
       vehicles: list.map(({ lines, rawProfit, rawShare, rawCapital, rawSales, rowId, ...rest }) => rest),
+      trucks: trucks.map((t) => this.truckSummary(t)),
+    };
+  }
+
+  // ------------------- العربيات (فواتير شراء، برأس المال) -------------------
+
+  /** صف العربية في الجدول — من غير الأصناف والبيعات (بتتجاب بالضغط عليها). */
+  private truckSummary(t: Awaited<ReturnType<SettlementTrucks['compute']>>[number]) {
+    const { rowId, products, sales, saleShares, rawProfit, rawShare, ...rest } = t;
+    return { ...rest, salesCount: saleShares.length };
+  }
+
+  /** فواتير شراء المورد للاختيار كعربيات. */
+  async truckCandidates(partnerUid: string, me: Requester) {
+    const partner = await this.access(partnerUid, me);
+    this.requireCapitalBasis(partner);
+    const rows = await this.repo.truckCandidates(this.supplierIds(partner), partner.id);
+    return rows.map((inv) => {
+      const goods = inv.items.filter((it) => !it.product.service);
+      const m = inv.manifests[0];
+      return {
+        id: inv.uid,
+        invoiceNo: inv.no,
+        date: day(inv.date),
+        supplierName: inv.party?.name ?? '',
+        currency: inv.currency,
+        vehicleNo: m?.vehicleNo ?? null,
+        vehicleLabel: m?.vehicleLabel ?? null,
+        manifestNo: m?.no ?? null,
+        qty: r2(goods.reduce((s, it) => s + it.qty, 0)),
+        // بعملة الفاتورة — الدولار بيتحوّل جنيه من دورة الدولار في حساب العربية
+        value: r2(goods.reduce((s, it) => s + it.qty * it.price, 0)),
+        selected: inv.partnerTrucks.length > 0,
+      };
+    });
+  }
+
+  async addTrucks(partnerUid: string, dto: SelectInvoicesDto, me: Requester) {
+    const partner = await this.access(partnerUid, me);
+    this.requireCapitalBasis(partner);
+    const map = await this.repo.truckInvoiceIdsByUid(dto.invoiceIds, this.supplierIds(partner));
+    const added = await this.repo.addTrucks(partner.id, [...map.values()]);
+    await this.syncLedger(partner);
+    return { ok: true, added, skipped: map.size - added };
+  }
+
+  async removeTruck(partnerUid: string, invoiceUid: string, me: Requester) {
+    const partner = await this.access(partnerUid, me);
+    const invoiceId = await this.repo.invoiceIdByUid(invoiceUid);
+    // حذف العربية بيحذف سطور نصيبها من حسابه (onDelete: Cascade)
+    return this.repo.removeTruck(partner.id, invoiceId);
+  }
+
+  /** تفاصيل عربية: أصنافها، واتباع منها إيه وفين، وفرق سعر الشراء. */
+  async truck(partnerUid: string, invoiceUid: string, me: Requester) {
+    const partner = await this.access(partnerUid, me);
+    const moves = await this.repo.capitalMovements(partner.id);
+    const found = (await this.trucks.compute(partner, moves)).find((t) => t.id === invoiceUid);
+    if (!found) throw new NotFoundException('هذه العربية غير محددة في التصفية');
+    const { rowId, saleShares, rawProfit, rawShare, ...rest } = found;
+    return {
+      ...rest,
+      // نصيبه من كل فاتورة بيع — نفس سطور كشف الحساب
+      saleShares: saleShares.map((g) => ({
+        invoiceId: g.uid, invoiceNo: g.no, date: day(g.date), profit: r2(g.profit), share: r2(g.share),
+      })),
     };
   }
 
@@ -1144,7 +1220,18 @@ export class SettlementService {
       }));
     } else {
       const list = await this.vehicles(partner, true);
-      await this.syncLedger(partner);
+      const trucks = await this.trucks.compute(partner, await this.repo.capitalMovements(partner.id));
+      await this.syncLedger(partner, undefined, trucks);
+      // العربية: سطر لكل فاتورة بيع اتصرف فيها منها (نفس سطور حسابه)
+      const truckRows = trucks.filter((t) => t.computable).flatMap((t) => t.saleShares
+        .filter((g) => r2(g.share) !== 0)
+        .map((g) => ({
+          date: g.date,
+          label: t.vehicleNo ? `عربية ${t.vehicleNo}` : `عربية فاتورة شراء #${t.invoiceNo}`,
+          source: `فاتورة بيع #${g.no}: صافي ربح ${r2(g.profit)} × ${t.percent}%`,
+          amount: g.share,
+          kind: 'DUE' as const,
+        })));
       // الفاتورة غير المحسوبة (صنف بدون سعر، أو لا صنف مسعّر فيها) لا تُنتج
       // حركة — سطر بصفر يملأ الكشف بما لا معنى له، والتنبيه الأحمر في تاب
       // التصفية هو موضعه
@@ -1157,9 +1244,10 @@ export class SettlementService {
           amount: v.rawShare ?? 0,
           kind: 'DUE' as const,
         }));
+      rows.push(...truckRows);
     }
 
-    const dues = rows.reduce((s, r) => s + r.amount, 0);
+    const dues =rows.reduce((s, r) => s + r.amount, 0);
 
     const moves = await this.repo.capitalMovements(partner.id);
     // الإضافة لرأس المال «مدفوعات» دفعها، والنقص «سحب» زي السحب العادي (بالطريقتين)
@@ -1280,7 +1368,11 @@ export class SettlementService {
    * الحركات بتتبني من بيانات التصفية بعد أي تعديل وعند فتح التصفية، فتعديل الفاتورة
    * نفسها بيوصل للحساب أول ما التصفية أو التقارير تتفتح.
    */
-  async syncLedger(partner: PartnerRow, items?: Awaited<ReturnType<SettlementService['fixedItems']>>) {
+  async syncLedger(
+    partner: PartnerRow,
+    items?: Awaited<ReturnType<SettlementService['fixedItems']>>,
+    computedTrucks?: Awaited<ReturnType<SettlementTrucks['compute']>>,
+  ) {
     const fixed = partner.shareBasis === 'FIXED';
     const partyId = await this.ledger.ensureParty(partner);
     const [list, vehicles, moves, payments] = await Promise.all([
@@ -1289,6 +1381,8 @@ export class SettlementService {
       this.ledger.capitalRows(partner.id),
       this.ledger.paymentRows(partner.id),
     ]);
+    // العربيات برأس المال بس — حركات رأس المال من نفس الجدول (capitalMovements)
+    const trucks = fixed ? [] : (computedTrucks ?? await this.trucks.compute(partner, await this.repo.capitalMovements(partner.id)));
     const rows: LedgerRow[] = [];
     const base = { debit: 0, credit: 0, cashIn: 0, cashOut: 0, expAmt: 0 };
     for (const m of moves) {
@@ -1353,6 +1447,26 @@ export class SettlementService {
         note: `${v.vehicleNo ? `عربية ${v.vehicleNo}` : `فاتورة #${v.invoiceNo}`}: صافي ربح ${r2(v.rawProfit ?? 0)} × ${v.percent}%`,
         createdById: null,
       });
+    }
+    // العربية: سطر لكل فاتورة بيع اتصرف فيها منها، بتاريخ البيع
+    for (const t of trucks) {
+      if (!t.computable) continue;
+      const label = t.vehicleNo ? `عربية ${t.vehicleNo}` : `عربية فاتورة شراء #${t.invoiceNo}`;
+      for (const g of t.saleShares) {
+        const a = r2(Math.abs(g.share));
+        if (!a) continue;
+        rows.push({
+          ...base,
+          partnerTruckId: t.rowId,
+          partnerTruckSaleId: g.saleId,
+          type: LEDGER_TYPES.share,
+          date: g.date,
+          treasuryId: null,
+          ...(g.share > 0 ? { credit: a } : { debit: a }),
+          note: `${label} — فاتورة بيع #${g.no}: صافي ربح ${r2(g.profit)} × ${t.percent}%`,
+          createdById: null,
+        });
+      }
     }
     await this.ledger.apply(partyId, rows);
   }

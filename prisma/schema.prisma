@@ -493,9 +493,15 @@ model Transaction {
   // برأس المال: نصيب الاسم من صافي ربح فاتورة مختارة
   partnerVehicle   PartnerVehicle?         @relation(fields: [partnerVehicleId], references: [id], onDelete: Cascade)
   partnerVehicleId Int?                    @unique
+  // برأس المال (عربية): نصيب الاسم من ربح ما اتباع من عربية في فاتورة بيع واحدة.
+  // المفتاح (العربية، فاتورة البيع) — partnerTruckSaleId رقم فاتورة البيع بدون علاقة.
+  partnerTruck       PartnerTruck?         @relation(fields: [partnerTruckId], references: [id], onDelete: Cascade)
+  partnerTruckId     Int?
+  partnerTruckSaleId Int?
 
   createdAt DateTime @default(now())
 
+  @@unique([partnerTruckId, partnerTruckSaleId])
   @@index([partyId])
   @@index([treasuryId])
   @@index([date])
@@ -547,6 +553,7 @@ model Invoice {
   // تعليم الفاتورة كعربية داخلة في شراكة مازن
   // العربيات الداخلة في تصفية شريك أو أكتر — شوف PartnerVehicle
   partnerVehicles PartnerVehicle[]
+  partnerTrucks   PartnerTruck[]
   partnerItems    PartnerItem[]
   // تعديل مستخدم غير المالك — بيستنى موافقة المالك قبل ما يتطبّق
   editRequest     InvoiceEditRequest?
@@ -1242,6 +1249,7 @@ model Partner {
 
   suppliers        PartnerSupplier[]
   vehicles         PartnerVehicle[]
+  trucks           PartnerTruck[]
   items            PartnerItem[]
   capitalMovements PartnerCapitalMovement[]
   payments         PartnerPayment[]
@@ -1366,6 +1374,26 @@ model PartnerVehicle {
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  @@unique([partnerId, invoiceId])
+  @@index([invoiceId])
+}
+
+// عربية (فاتورة شراء) في التصفية برأس المال. البضاعة بتطلع على كذا فاتورة بيع: كل بيعة
+// بتصرف من أقدم بضاعة في المخزن الأول (FIFO)، فاللي اتصرف من العربية دي ربحه
+// = البيع − سعر الشراء في العربية − مصروف التشغيل، ونصيبه = الربح × نسبته.
+// النسبة = رأس ماله وقت الشراء ÷ تمن بضاعة العربية (بحد أقصى 100%).
+model PartnerTruck {
+  id           Int           @id @default(autoincrement())
+  uid          String        @unique @default(cuid())
+  partner      Partner       @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+  partnerId    Int
+  invoice      Invoice       @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  invoiceId    Int
+  note         String?
+  transactions Transaction[]
+
+  createdAt DateTime @default(now())
 
   @@unique([partnerId, invoiceId])
   @@index([invoiceId])

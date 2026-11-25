@@ -295,6 +295,44 @@ export class SettlementController {
     return this.service.unselectInvoice(partnerId, invoiceId, me);
   }
 
+  // ------------------- العربيات (فواتير شراء، برأس المال) -------------------
+
+  /** فواتير شراء المورد للاختيار كعربيات. */
+  @Get(':partnerId/trucks/candidates')
+  @AdminOnly()
+  truckCandidates(@Param('partnerId') partnerId: string, @CurrentUser() me: Requester) {
+    return this.service.truckCandidates(partnerId, me);
+  }
+
+  @Get(':partnerId/trucks/:invoiceId')
+  truck(
+    @Param('partnerId') partnerId: string,
+    @Param('invoiceId') invoiceId: string,
+    @CurrentUser() me: Requester,
+  ) {
+    return this.service.truck(partnerId, invoiceId, me);
+  }
+
+  @Post(':partnerId/trucks')
+  @AdminOnly()
+  addTrucks(
+    @Param('partnerId') partnerId: string,
+    @Body() dto: SelectInvoicesDto,
+    @CurrentUser() me: Requester,
+  ) {
+    return this.service.addTrucks(partnerId, dto, me);
+  }
+
+  @Delete(':partnerId/trucks/:invoiceId')
+  @AdminOnly()
+  removeTruck(
+    @Param('partnerId') partnerId: string,
+    @Param('invoiceId') invoiceId: string,
+    @CurrentUser() me: Requester,
+  ) {
+    return this.service.removeTruck(partnerId, invoiceId, me);
+  }
+
   /** فرض أسبوع على صنف في فاتورة (الدفع اتقسم على أسبوعين). */
   @Put(':partnerId/vehicles/:invoiceId/week')
   @AdminOnly()

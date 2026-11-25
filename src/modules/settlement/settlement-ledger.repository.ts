@@ -18,6 +18,9 @@ export interface LedgerRow {
   partnerCapitalId?: number;
   partnerPaymentId?: number;
   partnerVehicleId?: number;
+  // عربية: الاتنين مع بعض مفتاح واحد (العربية، فاتورة البيع)
+  partnerTruckId?: number;
+  partnerTruckSaleId?: number;
   type: string;
   date: Date;
   treasuryId: number | null;
@@ -33,16 +36,19 @@ export interface LedgerRow {
 const keyOf = (r: {
   partnerItemId?: number | null; partnerCapitalId?: number | null;
   partnerPaymentId?: number | null; partnerVehicleId?: number | null;
+  partnerTruckId?: number | null; partnerTruckSaleId?: number | null;
 }) =>
   r.partnerItemId ? `i${r.partnerItemId}`
   : r.partnerCapitalId ? `c${r.partnerCapitalId}`
   : r.partnerVehicleId ? `v${r.partnerVehicleId}`
+  : r.partnerTruckId ? `t${r.partnerTruckId}:${r.partnerTruckSaleId}`
   : `p${r.partnerPaymentId}`;
 
 const LINKED = {
   OR: [
     { partnerItemId: { not: null } }, { partnerCapitalId: { not: null } },
     { partnerPaymentId: { not: null } }, { partnerVehicleId: { not: null } },
+    { partnerTruckId: { not: null } },
   ],
 };
 
@@ -117,6 +123,7 @@ export class SettlementLedgerRepository {
       where: { partyId, ...LINKED },
       select: {
         id: true, partnerItemId: true, partnerCapitalId: true, partnerPaymentId: true, partnerVehicleId: true,
+        partnerTruckId: true, partnerTruckSaleId: true,
         type: true, date: true, treasuryId: true, debit: true, credit: true,
         cashIn: true, cashOut: true, expAmt: true, note: true,
       },
