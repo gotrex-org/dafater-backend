@@ -33,7 +33,13 @@ export async function syncManifestTrips(prisma: PrismaService, manifestId: numbe
     where: m.invoiceId != null ? { invoiceId: m.invoiceId } : { dealId: m.dealId },
     select: { id: true, manifestId: true },
   });
-  if (holder) return; // رحلة (من الكشف أو من بره) ماسكة المستند بالفعل
+  if (holder) {
+    // رحلة تانية ماسكة المستند الجديد: رحلة الكشف اللي كانت على القديم بتتفك منه
+    // بدل ما تفضل على مستند الكشف مابقاش مربوط بيه.
+    const stale = m.driverTrips.filter((t) => t.id !== holder.id && sameAsPrev(t)).map((t) => t.id);
+    if (stale.length) await prisma.driverTrip.updateMany({ where: { id: { in: stale } }, data: { invoiceId: null, dealId: null } });
+    return;
+  }
 
   // الرحلة اللي مش مربوطة، أو اللي كانت على المستند القديم، بتاخد الجديد
   const target = m.driverTrips.find((t) => (t.invoiceId == null && t.dealId == null) || sameAsPrev(t)) ?? m.driverTrips[0];
@@ -195,4 +201,72 @@ export async function syncTripDocToManifest(prisma: PrismaService, tripId: numbe
     return;
   }
   if (mEmpty || onPrev) await prisma.manifest.update({ where: { id: t.manifestId }, data: { invoiceId: t.invoiceId, dealId: t.dealId } });
+}
+
+type Snapshot = Doc & { clientName: string };
+
+/**
+ * تعديل كشف العربية بيتنقل لكل اللي مربوط بيه، والحساب بيبقى على الجديد:
+ *  - فاتورة أو بيع خارجي جديد: بنود الشحن المربوطة بالعربية من المستند القديم بتتفك
+ *    (مابقتش إيرادها)، ومصاريف العربية المسجّلة على المستند القديم بتنتقل للجديد.
+ *  - عميل جديد: رحلات العربية بتاخد اسمه وحسابه، والعطلة وفرق الوزن ومصاريف العربية
+ *    اللي كانت على حساب العميل القديم بتنتقل لحساب الجديد.
+ * حركات المخلّص والمورد مابتتلمسش — الطرف بتاعها مش العميل.
+ */
+export async function propagateManifestEdit(prisma: PrismaService, manifestId: number, prev: Snapshot) {
+  const m = await prisma.manifest.findUnique({
+    where: { id: manifestId },
+    select: { id: true, invoiceId: true, dealId: true, clientName: true, driverTrips: { select: { id: true, delayTxId: true, weightDiffTxId: true } } },
+  });
+  if (!m) return;
+
+  // ── المستند
+  if (m.invoiceId !== prev.invoiceId) {
+    await prisma.invoiceCharge.updateMany({
+      where: { manifestId: m.id, ...(m.invoiceId != null ? { invoiceId: { not: m.invoiceId } } : {}) },
+      data: { manifestId: null },
+    });
+    if (prev.invoiceId != null) {
+      await prisma.transaction.updateMany({
+        where: { manifestId: m.id, invoiceId: prev.invoiceId, type: { startsWith: 'مصروف' } },
+        data: { invoiceId: m.invoiceId },
+      });
+    }
+  }
+  if (m.dealId !== prev.dealId) {
+    await prisma.dealCharge.updateMany({
+      where: { manifestId: m.id, ...(m.dealId != null ? { dealId: { not: m.dealId } } : {}) },
+      data: { manifestId: null },
+    });
+    if (prev.dealId != null) {
+      await prisma.transaction.updateMany({
+        where: { manifestId: m.id, dealId: prev.dealId, type: { startsWith: 'مصروف' } },
+        data: { dealId: m.dealId },
+      });
+    }
+  }
+
+  // ── العميل
+  const newName = m.clientName.trim();
+  if (norm(newName) === norm(prev.clientName)) return;
+  const findClient = (name: string) =>
+    name ? prisma.party.findFirst({ where: { name, role: 'CLIENT' }, select: { id: true } }) : Promise.resolve(null);
+  const [oldParty, newParty] = await Promise.all([findClient(prev.clientName.trim()), findClient(newName)]);
+
+  const tripIds = m.driverTrips.map((t) => t.id);
+  if (tripIds.length) {
+    await prisma.driverTrip.updateMany({
+      where: { id: { in: tripIds } },
+      data: { clientName: newName, partyId: newParty?.id ?? null },
+    });
+  }
+  if (!oldParty || !newParty || oldParty.id === newParty.id) return;
+  const tripTxIds = m.driverTrips.flatMap((t) => [t.delayTxId, t.weightDiffTxId]).filter((x): x is number => x != null);
+  await prisma.transaction.updateMany({
+    where: {
+      partyId: oldParty.id,
+      OR: [{ manifestId: m.id }, ...(tripTxIds.length ? [{ id: { in: tripTxIds } }] : [])],
+    },
+    data: { partyId: newParty.id },
+  });
 }

@@ -5,7 +5,7 @@ import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { CreateManifestDto, UpdateManifestDto } from './dto/manifests.dto';
 import { ManifestsRepository } from './manifests.repository';
 import { DriversService } from '../drivers/drivers.service';
-import { autoPairManifest, copyManifestToTrip, syncManifestTrips } from '../../common/manifest-trip-sync';
+import { autoPairManifest, copyManifestToTrip, propagateManifestEdit, syncManifestTrips } from '../../common/manifest-trip-sync';
 
 @Injectable()
 export class ManifestsService {
@@ -97,18 +97,55 @@ export class ManifestsService {
   async update(id: string, dto: UpdateManifestDto) {
     if (dto.invoiceId && dto.dealId) throw new BadRequestException('اربط الكشف بفاتورة أو بعملية بيع خارجي، وليس الاثنين');
     const touchesDoc = dto.invoiceId !== undefined || dto.dealId !== undefined;
-    const prev = touchesDoc
-      ? await this.prisma.manifest.findUnique({ where: { uid: id }, select: { invoiceId: true, dealId: true } })
-      : null;
+    const cur = await this.prisma.manifest.findUnique({
+      where: { uid: id },
+      select: { invoiceId: true, dealId: true, clientName: true, invoice: { select: { uid: true } }, deal: { select: { uid: true } } },
+    });
+    if (!cur) throw new NotFoundException('الكشف غير موجود');
+    const prev = { invoiceId: cur.invoiceId, dealId: cur.dealId, clientName: cur.clientName };
+    // التحقق عند تغيير العميل أو المستند فقط، حتى لا يمنع حفظ كشف قديم بتعديل بسيط
+    const clientChanged = dto.clientName !== undefined && dto.clientName.trim() !== cur.clientName.trim();
+    const docChanged = (dto.invoiceId !== undefined && (dto.invoiceId || null) !== (cur.invoice?.uid ?? null))
+      || (dto.dealId !== undefined && (dto.dealId || null) !== (cur.deal?.uid ?? null));
+    if (clientChanged || docChanged) await this.assertDocForClient(dto, cur.clientName);
     const manifest = await this.repo.update(id, dto);
     // رحلة السائق بتتربط/تتفك مع فاتورة كشف عربيتها
-    if (touchesDoc) await syncManifestTrips(this.prisma, manifest.id, prev ?? undefined);
+    if (touchesDoc) await syncManifestTrips(this.prisma, manifest.id, prev);
+    // بنود الشحن والمصاريف والعميل على الرحلة والحسابات بتمشي ورا التعديل
+    await propagateManifestEdit(this.prisma, manifest.id, prev);
     // تعديل السائق أو العربية على الكشف بيتنقل لرحلته
     const touchesDriver = ['driverName', 'vehicleNo', 'vehicleLabel', 'trailerNo'].some((k) => (dto as any)[k] !== undefined);
     if (touchesDriver) await copyManifestToTrip(this.prisma, manifest.id);
+    if (dto.driverName?.trim()) {
+      this.driversService.upsertByName(dto.driverName.trim(), {
+        nationalId: dto.driverNID || undefined,
+        phone: dto.driverPhone || undefined,
+        vehicleNo: dto.vehicleNo || undefined,
+        vehicleLabel: dto.vehicleLabel || undefined,
+        trailerNo: dto.trailerNo || undefined,
+      }).catch(() => {});
+    }
     // كشف من غير رحلة: يدوّر على رحلة السائق بتاعته ويتربط بيها تلقائياً
     await autoPairManifest(this.prisma, manifest.id);
     return manifest;
   }
+  /**
+   * تغيير العميل أو المستند: المستند المربوط لازم يكون لنفس عميل الكشف، وإلا العربية
+   * هتتحسب على فاتورة عميل وحسابها على عميل تاني.
+   */
+  private async assertDocForClient(dto: UpdateManifestDto, prevClient: string) {
+    const client = (dto.clientName ?? prevClient).trim();
+    if (dto.invoiceId) {
+      const inv = await this.prisma.invoice.findUnique({ where: { uid: dto.invoiceId }, select: { no: true, party: { select: { name: true } } } });
+      if (!inv) throw new NotFoundException('الفاتورة غير موجودة');
+      if (inv.party && inv.party.name.trim() !== client) throw new BadRequestException(`الفاتورة رقم ${inv.no} ليست للعميل ${client}`);
+    }
+    if (dto.dealId) {
+      const deal = await this.prisma.deal.findUnique({ where: { uid: dto.dealId }, select: { no: true, client: { select: { name: true } } } });
+      if (!deal) throw new NotFoundException('العملية غير موجودة');
+      if (deal.client && deal.client.name.trim() !== client) throw new BadRequestException(`عملية البيع الخارجي رقم ${deal.no} ليست للعميل ${client}`);
+    }
+  }
+
   remove(id: string) { return this.repo.remove(id); }
 }
