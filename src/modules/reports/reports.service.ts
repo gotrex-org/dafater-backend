@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { Activity, InvoiceKind } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { BalancesService } from '../balances/balances.service';
@@ -706,6 +706,213 @@ export class ReportsService {
     const months = [...byMonth.entries()].map(([month, v]) => ({ month, ...v })).sort((a, b) => a.month.localeCompare(b.month));
     const peak = [...months].sort((a, b) => b.total - a.total)[0] ?? null;
     return { months, peak };
+  }
+
+  /**
+   * أرصدة الحسابات في تاريخ (`asOf` شامل اليوم نفسه، من غيره = لحد النهارده):
+   *  - كل الأطراف بما فيها المؤرشفة لو عليها أو ليها رصيد (الأرشيف بيخفي الاسم بس،
+   *    والفلوس لسه قايمة).
+   *  - الطرف الدولاري بقيمته بالجنيه من دورة الدولار لحد التاريخ، وغير المسعّر بآخر
+   *    سعر لحد التاريخ. من غير أي سعر = بالدولار بس وبره الإجمالي (unconverted).
+   *  - الطرفين المربوطين (عميل↔مورد) سطر واحد لو نفس العملة — زي كشفهم المدمج.
+   *  - الخزن (الدولار بسعر الوكيل في التاريخ)، ووكلاء الدولار، وقيمة المخزون بمتوسط
+   *    سعر الشراء المرجّح في التاريخ.
+   * حسابات التصفية بتتبني الأول عشان أي تعديل فاتورة يوصل لرصيد الاسم.
+   */
+  async accountBalances(asOf?: string) {
+    await this.settlement.syncAllFixed();
+    if (asOf && Number.isNaN(new Date(asOf).getTime())) throw new BadRequestException('التاريخ غير صحيح');
+    const before = asOf ? new Date(new Date(asOf).getTime() + 86400000) : undefined;
+    const dateWhere = before ? { date: { lt: before } } : {};
+
+    // ── الأطراف ─────────────────────────────────────────────────────────────
+    const parties = await this.prisma.party.findMany({
+      select: { id: true, uid: true, name: true, role: true, currency: true, opening: true, hidden: true, linkedPartyId: true },
+    });
+    const sums = await this.prisma.transaction.groupBy({
+      by: ['partyId'],
+      where: { partyId: { not: null }, ...dateWhere },
+      _sum: { debit: true, credit: true },
+    });
+    const raw = new Map<number, number>(parties.map((p) => [p.id, Number(p.opening) || 0]));
+    for (const s of sums) if (s.partyId != null) raw.set(s.partyId, (raw.get(s.partyId) ?? 0) + (s._sum.debit || 0) - (s._sum.credit || 0));
+
+    const fifo = await this.balances.usdFifo(before);
+    const agentRateList = (await this.prisma.dollarAgentTx.findMany({
+      where: { type: 'USD_OUT', exchangeRate: { gt: 0 }, ...dateWhere },
+      orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
+      select: { exchangeRate: true },
+    })).map((a) => a.exchangeRate);
+    const agentRate = agentRateList.length ? agentRateList[agentRateList.length - 1] : 0;
+
+    const byId = new Map(parties.map((p) => [p.id, p]));
+    const used = new Set<number>();
+    type Row = {
+      id: string; name: string; role: string; roles: string[]; currency: 'EGP' | 'USD';
+      balance: number; egp: number | null; unpricedUsd: number; rate: number;
+      archived: boolean; linkedName: string | null; holders?: { id: string; name: string; egp: number | null; balance: number }[];
+    };
+    const valueOf = (pid: number) => {
+      const p = byId.get(pid)!;
+      const bal = raw.get(pid) ?? 0;
+      if (p.currency !== 'USD') return { balance: bal, egp: bal, unpricedUsd: 0, rate: 0 };
+      const f = fifo.byParty.get(pid);
+      const rate = f?.lastRate || agentRate;
+      if (Math.abs(bal) < 0.005) return { balance: bal, egp: 0, unpricedUsd: 0, rate };
+      if (!f || !rate) return { balance: bal, egp: null, unpricedUsd: f?.unpricedUsd ?? 0, rate: 0 };
+      return { balance: bal, egp: f.egpBalance, unpricedUsd: f.unpricedUsd, rate: Math.abs(f.usdBalance) > 1e-9 ? f.egpBalance / f.usdBalance : rate };
+    };
+    const rows: Row[] = [];
+    for (const p of parties) {
+      if (used.has(p.id)) continue;
+      used.add(p.id);
+      // الربط: p.linkedPartyId بيشاور على الطرف التاني، أو طرف تاني بيشاور عليه.
+      const partnerId = p.linkedPartyId ?? parties.find((q) => q.linkedPartyId === p.id)?.id ?? null;
+      const partner = partnerId != null && !used.has(partnerId) ? byId.get(partnerId)! : null;
+      const v = valueOf(p.id);
+      if (partner && partner.currency === p.currency) {
+        used.add(partner.id);
+        const w = valueOf(partner.id);
+        rows.push({
+          id: p.uid, name: `${p.name} / ${partner.name}`, role: p.role, roles: [p.role, partner.role], currency: p.currency,
+          balance: v.balance + w.balance,
+          egp: v.egp == null || w.egp == null ? null : v.egp + w.egp,
+          unpricedUsd: v.unpricedUsd + w.unpricedUsd, rate: v.rate || w.rate,
+          archived: p.hidden && partner.hidden, linkedName: partner.name,
+        });
+        continue;
+      }
+      // ربط بعملتين مختلفتين (قديم، قبل منعه): كل طرف سطر لوحده — مايتجمعش دولار على جنيه.
+      rows.push({
+        id: p.uid, name: p.name, role: p.role, roles: [p.role], currency: p.currency, ...v,
+        archived: p.hidden, linkedName: null,
+      });
+    }
+
+    // أصحاب العهد سطر واحد «العهدة»، وتفصيلهم جوّاه.
+    const persons = rows.filter((r) => r.role === 'PERSON' && r.roles.length === 1);
+    const others = rows.filter((r) => !(r.role === 'PERSON' && r.roles.length === 1));
+    const live = (r: Row) => Math.abs(r.balance) >= 0.005;
+    const personsLive = persons.filter(live);
+    const accounts = others.filter((r) => live(r) || !r.archived);
+    // سطر العهدة لو فيه صاحب عهدة عليه أو له رصيد — حتى لو الأرصدة بتلغي بعضها.
+    if (personsLive.length) {
+      const unconverted = personsLive.some((h) => h.egp == null);
+      accounts.push({
+        id: '__custody__', name: 'العهدة', role: 'PERSON', roles: ['PERSON'], currency: 'EGP',
+        balance: personsLive.reduce((s, h) => s + (h.egp ?? 0), 0),
+        egp: personsLive.reduce((s, h) => s + (h.egp ?? 0), 0),
+        unpricedUsd: 0, rate: 0, archived: false, linkedName: null,
+        holders: personsLive.map((h) => ({ id: h.id, name: h.name, egp: h.egp, balance: h.balance })),
+        ...(unconverted ? { unconvertedHolders: true } : {}),
+      } as Row);
+    }
+
+    // ── الخزن ──────────────────────────────────────────────────────────────
+    const treasuries = await this.prisma.treasuryAccount.findMany({ select: { id: true, uid: true, name: true, currency: true, opening: true } });
+    const [t1, t2] = await Promise.all([
+      this.prisma.transaction.groupBy({ by: ['treasuryId'], where: { treasuryId: { not: null }, ...dateWhere }, _sum: { cashIn: true, cashOut: true } }),
+      this.prisma.transaction.groupBy({ by: ['treasuryId2'], where: { treasuryId2: { not: null }, ...dateWhere }, _sum: { cashIn2: true, cashOut2: true } }),
+    ]);
+    const cash = new Map<number, number>(treasuries.map((t) => [t.id, Number(t.opening) || 0]));
+    for (const s of t1) if (s.treasuryId != null) cash.set(s.treasuryId, (cash.get(s.treasuryId) ?? 0) + (s._sum.cashIn || 0) - (s._sum.cashOut || 0));
+    for (const s of t2) if (s.treasuryId2 != null) cash.set(s.treasuryId2, (cash.get(s.treasuryId2) ?? 0) + (s._sum.cashIn2 || 0) - (s._sum.cashOut2 || 0));
+    const treasuryRows = treasuries.map((t) => {
+      const balance = cash.get(t.id) ?? 0;
+      const isUsd = t.currency === 'USD';
+      return {
+        id: t.uid, name: t.name, currency: t.currency, balance,
+        egp: !isUsd ? balance : agentRate ? balance * agentRate : (Math.abs(balance) < 0.005 ? 0 : null),
+        rate: isUsd ? agentRate : 0,
+      };
+    }).filter((t) => Math.abs(t.balance) >= 0.005);
+
+    // ── وكلاء الدولار: جنيه اتسلّم لهم ولسه ما اتحولش دولار ─────────────────────
+    const agentTxs = await this.prisma.dollarAgentTx.findMany({
+      where: dateWhere,
+      select: { type: true, egpAmount: true, usdAmount: true, exchangeRate: true, agent: { select: { uid: true, name: true } } },
+    });
+    const agentMap = new Map<string, { id: string; name: string; balance: number }>();
+    for (const a of agentTxs) {
+      const row = agentMap.get(a.agent.uid) ?? { id: a.agent.uid, name: a.agent.name, balance: 0 };
+      if (a.type === 'EGP_IN') row.balance += a.egpAmount;
+      else if (a.type === 'USD_OUT') row.balance -= a.usdAmount * a.exchangeRate;
+      else if (a.type === 'SETTLE') row.balance -= a.egpAmount;
+      agentMap.set(a.agent.uid, row);
+    }
+    const agents = [...agentMap.values()].filter((a) => Math.abs(a.balance) >= 0.005);
+
+    // ── المخزون: الكمية في التاريخ × متوسط سعر الشراء المرجّح في التاريخ ─────────
+    const inventory = await this.inventoryAt(before);
+
+    return { asOf: asOf ?? null, accounts, treasuries: treasuryRows, agents, inventory, agentRate };
+  }
+
+  // قيمة المخزون في تاريخ لكل مخزن. نفس قواعد رصيد المخزن (computeStock): الفواتير
+  // الحقيقية غير المعلقة والمرتجعات والتسويات والإعارة. الإعارة: البضاعة الراجعة بتاريخ
+  // رجوعها (LoanReturn)، والإعارة القديمة من غير سجل رجوع بكميتها الراجعة.
+  private async inventoryAt(before?: Date) {
+    const lt = before ? { lt: before } : undefined;
+    const [items, rets, adjs, loans, products, warehouses] = await Promise.all([
+      this.prisma.invoiceItem.findMany({
+        where: { invoice: { fake: false, pending: false, ...(lt ? { date: lt } : {}) }, product: { service: false } },
+        select: { productId: true, qty: true, invoice: { select: { kind: true, warehouseId: true } } },
+      }),
+      this.prisma.returnItem.findMany({
+        where: { product: { service: false }, ...(lt ? { return: { date: lt } } : {}) },
+        select: { productId: true, qty: true, return: { select: { kind: true, warehouseId: true } } },
+      }),
+      this.prisma.adjustment.findMany({ where: lt ? { date: lt } : {}, select: { productId: true, warehouseId: true, qty: true } }),
+      this.prisma.loan.findMany({
+        where: lt ? { date: lt } : {},
+        select: { productId: true, warehouseId: true, qty: true, returnedQty: true, returns: { select: { date: true, qty: true, returnType: true } } },
+      }),
+      this.prisma.product.findMany({ where: { service: false }, select: { id: true, price: true } }),
+      this.prisma.warehouse.findMany({ select: { id: true, uid: true, name: true } }),
+    ]);
+    const qty = new Map<string, number>(); // `${productId}:${warehouseId}`
+    const add = (pid: number, wid: number, q: number) => { const k = `${pid}:${wid}`; qty.set(k, (qty.get(k) ?? 0) + q); };
+    for (const it of items) add(it.productId, it.invoice.warehouseId, it.invoice.kind === 'PURCHASE' ? it.qty : -it.qty);
+    for (const it of rets) add(it.productId, it.return.warehouseId, it.return.kind === 'SALE' ? it.qty : -it.qty);
+    for (const a of adjs) add(a.productId, a.warehouseId, a.qty);
+    for (const l of loans) {
+      const goods = l.returns.filter((r) => r.returnType === 'GOODS');
+      const back = !before ? (l.returnedQty ?? 0)
+        : goods.length ? goods.filter((r) => r.date < before).reduce((s, r) => s + r.qty, 0)
+        : (l.returnedQty ?? 0);
+      add(l.productId, l.warehouseId, back - l.qty);
+    }
+
+    // نفس تاريخ الأطراف: فاتورة دولار اتسعّرت من الوكيل بعد التاريخ تدخل بالمتوسط وقتها،
+    // وإلا المخزون كان بيتقيّم بأسعار لاحقة والمركز مايتوازنش.
+    const fifo = await this.balances.usdFifo(before);
+    const priceOf = new Map(products.map((p) => [p.id, p.price]));
+    const unit = new Map<number, number>();
+    const unitOf = async (pid: number) => {
+      if (!unit.has(pid)) {
+        const c = await this.balances.saleCosting(pid, fifo);
+        const avg = before ? c.avgBefore(before) : c.avg;
+        const manual = priceOf.get(pid) ?? 0;
+        // السعر اليدوي للصنف اللي مالوش أي فاتورة شراء بس. صنف رصيده قبل أول شراء
+        // (تسوية بالزيادة مثلاً) بيتقيّم بأول شراء بعده — نفس قاعدة البيع قبل الشراء.
+        unit.set(pid, avg ?? (c.hasPurchases ? (before ? c.costAt(before) ?? 0 : 0) : (manual > 0 ? manual : 0)));
+      }
+      return unit.get(pid)!;
+    };
+    const byWh = new Map<number, number>();
+    const negByWh = new Map<number, number>();
+    for (const [k, q] of qty) {
+      if (Math.abs(q) < 1e-9) continue;
+      const [pid, wid] = k.split(':').map(Number);
+      if (!priceOf.has(pid)) continue;
+      // رصيد سالب (بيع قبل الشراء) مالوش قيمة — نفس warehouseStock. بيتعدّ بس عشان التنبيه.
+      if (q < 0) { negByWh.set(wid, (negByWh.get(wid) ?? 0) + 1); continue; }
+      byWh.set(wid, (byWh.get(wid) ?? 0) + q * (await unitOf(pid)));
+    }
+    const list = warehouses
+      .map((w) => ({ id: w.uid, name: w.name, value: byWh.get(w.id) ?? 0, negativeItems: negByWh.get(w.id) ?? 0 }))
+      .filter((w) => Math.abs(w.value) >= 0.005 || w.negativeItems > 0);
+    return { total: list.reduce((s, w) => s + w.value, 0), warehouses: list };
   }
 
   // أرصدة العُهَد — كل شخص (PERSON) شايل فلوس عهدة/أمانة وكام لسه عليه.

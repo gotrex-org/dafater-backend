@@ -241,6 +241,10 @@ export class PartiesService {
     if ((targetFull as any)?.linkedPartyId || (targetFull as any)?.linkedFrom) {
       throw new BadRequestException('الطرف المستهدف مرتبط بالفعل — افصله أولاً');
     }
+    // الكشف المدمج بيجمع الرصيدين رقم على رقم — دولار على جنيه يطلع رقم غلط.
+    if (((party as any).currency ?? 'EGP') !== ((targetFull as any)?.currency ?? 'EGP')) {
+      throw new BadRequestException('لا يمكن ربط حساب بالدولار بحساب بالجنيه');
+    }
     return this.repo.setLink(id, target.id);
   }
 
@@ -254,7 +258,17 @@ export class PartiesService {
   }
 
   create(dto: CreatePartyDto) { return this.repo.create(dto); }
-  update(id: string, dto: UpdatePartyDto) { return this.repo.update(id, dto); }
+  async update(id: string, dto: UpdatePartyDto) {
+    // الإخفاء من التعديل = أرشفة — نفس الشرط: مايتخفاش طرف عليه أو له رصيد.
+    if ((dto as any).hidden === true) {
+      const party = await this.repo.findRawByUid(id);
+      const balance = await this.balances.partyBalance(party.id);
+      if (Math.abs(balance) >= 0.005) {
+        throw new BadRequestException(`لا يمكن أرشفة «${party.name}» لأن ${balance > 0 ? 'عليه' : 'له'} رصيد. سوِّ الرصيد أولاً`);
+      }
+    }
+    return this.repo.update(id, dto);
+  }
   getDirectSaleParty() { return this.repo.findOrCreateDirectSaleParty(); }
 
   async remove(id: string, mode: DeleteMode) {
@@ -266,7 +280,16 @@ export class PartiesService {
 
     // "شيله وسيب المعاملات" — the ledger, invoices and deals stay exactly as they are
     // and keep reading the name through the relation; the party just leaves the lists.
-    if (mode === 'archive') return this.repo.archive(party.id);
+    // الأرشيف بيخفي الاسم من القوايم — طرف عليه أو له فلوس لازم يفضل ظاهر لحد ما رصيده يتسوّى.
+    if (mode === 'archive') {
+      const balance = await this.balances.partyBalance(party.id);
+      if (Math.abs(balance) >= 0.005) {
+        throw new BadRequestException(
+          `لا يمكن أرشفة «${party.name}» لأن ${balance > 0 ? 'عليه' : 'له'} رصيد ${Math.abs(balance).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${(party as any).currency === 'USD' ? '$' : 'ج.م'}. سوِّ الرصيد أولاً`,
+        );
+      }
+      return this.repo.archive(party.id);
+    }
 
     // Cascading a party is genuinely destructive: it takes its invoices, deals, requests
     // and its whole ledger with it. Always reachable, but never the default.

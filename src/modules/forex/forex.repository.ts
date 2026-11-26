@@ -44,11 +44,11 @@ export class ForexRepository {
   }
 
   findTreasuryByUid(uid: string) {
-    return this.prisma.treasuryAccount.findUnique({ where: { uid }, select: { id: true, uid: true } });
+    return this.prisma.treasuryAccount.findUnique({ where: { uid }, select: { id: true, uid: true, currency: true } });
   }
 
   findPartyByUid(uid: string) {
-    return this.prisma.party.findUnique({ where: { uid }, select: { id: true, name: true, role: true } });
+    return this.prisma.party.findUnique({ where: { uid }, select: { id: true, name: true, role: true, currency: true } });
   }
 
   async egpIn(agent: { id: number; name: string }, treasuryId: number | undefined, dto: EgpInDto) {

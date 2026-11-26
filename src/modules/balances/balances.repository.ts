@@ -29,11 +29,14 @@ export class BalancesRepository {
 
   // دورة الدولار (common/usd-fifo.ts): قيمة كل حركة على طرف دولاري بالجنيه، FIFO
   // على دفعات الوكيل بسعر صرفها.
-  async usdFifo(): Promise<FifoResult> {
+  // `before`: الحركات وأسعار الوكيل قبل هذا التاريخ فقط — قيمة الأرصدة في تاريخ معيّن
+  // (أرصدة الحسابات). من غيره = كل الحركات.
+  async usdFifo(before?: Date): Promise<FifoResult> {
     const parties = await this.prisma.party.findMany({ where: { currency: 'USD' }, select: { id: true, opening: true } });
     if (!parties.length) return computeUsdFifo([], []);
+    const dateWhere = before ? { date: { lt: before } } : {};
     const txs = await this.prisma.transaction.findMany({
-      where: { partyId: { in: parties.map((p) => p.id) } },
+      where: { partyId: { in: parties.map((p) => p.id) }, ...dateWhere },
       select: {
         id: true, partyId: true, date: true, createdAt: true, debit: true, credit: true,
         cashIn: true, cashOut: true, exchangeRate: true, invoiceId: true,
@@ -42,7 +45,7 @@ export class BalancesRepository {
     // كل أسعار توريد الوكلاء بتواريخها: الحركة المربوطة تأخذ سعرها، والحركة بدون سعر
     // تأخذ سعر الوكيل في تاريخها.
     const agentTxs = await this.prisma.dollarAgentTx.findMany({
-      where: { type: 'USD_OUT', exchangeRate: { gt: 0 } },
+      where: { type: 'USD_OUT', exchangeRate: { gt: 0 }, ...dateWhere },
       orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
       select: { date: true, exchangeRate: true, txId: true },
     });
@@ -251,7 +254,13 @@ export class BalancesRepository {
       for (const h of history) { if (h.at <= d) v = h.avg; else break; }
       return v ?? firstAfter(d);
     };
-    return { lines, costAt, avg };
+    // المتوسط قبل تاريخ (تقييم المخزون في تاريخ) — من غير شراء لاحق: لو لسه ما اتشرتش = null.
+    const avgBefore = (d: Date) => {
+      let v: number | null = null;
+      for (const h of history) { if (h.at < d) v = h.avg; else break; }
+      return v;
+    };
+    return { lines, costAt, avg, avgBefore, hasPurchases: costs.length > 0 };
   }
 
   async warehouseStock(warehouseId: number) {
@@ -265,7 +274,9 @@ export class BalancesRepository {
         // سعر الشراء/البيع الثابت بيتبعت مع الرصيد عشان يتعرض ويتعدّل من شاشة
         // المخازن على طول — هما نفسهم اللي بيتحطّوا تلقائيًا في سطر الفاتورة.
         return {
-          productId: p.uid, name: p.name, unit: p.unit, qty, cost, value: qty * cost,
+          // رصيد سالب (بيع قبل الشراء) مالوش قيمة — مايتخصمش من قيمة المخزون، وبيتسعّر
+          // لما الشراء يتسجّل. نفس قاعدة البيع قبل الشراء في تقرير التجارة.
+          productId: p.uid, name: p.name, unit: p.unit, qty, cost, value: qty > 0 ? qty * cost : 0,
           purchasePrice: p.purchasePrice, salePrice: p.salePrice,
         };
       }),

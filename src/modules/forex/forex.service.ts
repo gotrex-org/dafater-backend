@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { CreateAgentDto, UpdateAgentDto, EgpInDto, UsdOutDto, SettleDto, UpdateAgentTxDto } from './dto/forex.dto';
 import { ForexRepository } from './forex.repository';
 
@@ -37,44 +37,59 @@ export class ForexService {
     return this.repo.removeAgent(agent.id);
   }
 
+  // الجنيه اللي بيروح للوكيل أو يرجع منه لازم يخرج من خزنة بالجنيه أو يدخلها —
+  // من غير خزنة رصيد الوكيل بيتغيّر من غير حركة مقابلة، والمركز يطلع غلط.
+  private async egpTreasury(uid?: string | null) {
+    if (!uid) throw new BadRequestException('اختر الخزنة');
+    const t = await this.repo.findTreasuryByUid(uid);
+    if (!t) throw new NotFoundException('الخزنة غير موجودة');
+    if (t.currency !== 'EGP') throw new BadRequestException('حركة الوكيل بالجنيه، فالخزنة لازم تكون بالجنيه');
+    return t;
+  }
+
+  // الدولار من الوكيل لمورد حسابه بالدولار بس — على حساب بالجنيه كان بيتسجّل رقم الدولار
+  // كأنه جنيه.
+  private async usdParty(uid: string) {
+    const p = await this.repo.findPartyByUid(uid);
+    if (!p) throw new NotFoundException('المورد غير موجود');
+    if (p.currency !== 'USD') throw new BadRequestException(`حساب «${p.name}» بالجنيه. التوريد من الوكيل لحساب بالدولار فقط`);
+    return p;
+  }
+
   async egpIn(agentUid: string, dto: EgpInDto) {
     const agent = await this.repo.findAgentByUid(agentUid);
     if (!agent) throw new NotFoundException();
-    const treasury = dto.treasuryId ? await this.repo.findTreasuryByUid(dto.treasuryId) : null;
-    return this.repo.egpIn(agent, treasury?.id, dto);
+    const treasury = await this.egpTreasury(dto.treasuryId);
+    return this.repo.egpIn(agent, treasury.id, dto);
   }
 
   async usdOut(agentUid: string, dto: UsdOutDto) {
     const agent = await this.repo.findAgentByUid(agentUid);
     if (!agent) throw new NotFoundException();
-    const party = await this.repo.findPartyByUid(dto.partyId);
-    if (!party) throw new NotFoundException('المورد غير موجود');
+    const party = await this.usdParty(dto.partyId);
     return this.repo.usdOut(agent, party, dto);
   }
 
   async settle(agentUid: string, dto: SettleDto) {
     const agent = await this.repo.findAgentByUid(agentUid);
     if (!agent) throw new NotFoundException();
-    const treasury = dto.treasuryId ? await this.repo.findTreasuryByUid(dto.treasuryId) : null;
-    return this.repo.settle(agent, treasury?.id, dto);
+    const treasury = await this.egpTreasury(dto.treasuryId);
+    return this.repo.settle(agent, treasury.id, dto);
   }
 
   async updateTx(txUid: string, dto: UpdateAgentTxDto) {
     const agentTx = await this.repo.findAgentTxByUid(txUid);
     if (!agentTx) throw new NotFoundException('الحركة غير موجودة');
     let treasuryId: number | null | undefined;
-    if (dto.treasuryId !== undefined) {
-      if (dto.treasuryId) {
-        const t = await this.repo.findTreasuryByUid(dto.treasuryId);
-        if (!t) throw new NotFoundException('الخزنة غير موجودة');
-        treasuryId = t.id;
-      } else treasuryId = null;
+    if (agentTx.type !== 'USD_OUT') {
+      // حركة قديمة بدون خزنة: التعديل لازم يحدّد خزنة، ومايتشالش الخزنة من حركة عليها خزنة.
+      if (dto.treasuryId !== undefined || !agentTx.treasuryId) {
+        treasuryId = (await this.egpTreasury(dto.treasuryId)).id;
+      }
     }
     let partyId: number | undefined;
     if (agentTx.type === 'USD_OUT' && dto.partyId) {
-      const p = await this.repo.findPartyByUid(dto.partyId);
-      if (!p) throw new NotFoundException('المورد غير موجود');
-      partyId = p.id;
+      partyId = (await this.usdParty(dto.partyId)).id;
     }
     return this.repo.updateAgentTx(agentTx.id, dto, treasuryId, partyId);
   }

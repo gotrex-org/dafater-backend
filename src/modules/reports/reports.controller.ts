@@ -9,6 +9,11 @@ import { ReportsService } from './reports.service';
 export class ReportsController {
   constructor(private service: ReportsService) {}
 
+  @Get('account-balances')
+  accountBalances(@Query('asOf') asOf?: string) {
+    return this.service.accountBalances(asOf);
+  }
+
   @Get('top-products')
   topProducts(@Query('from') from?: string, @Query('to') to?: string, @Query('limit') limit?: string) {
     return this.service.topProducts(from, to, limit ? Number(limit) : 20);

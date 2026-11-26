@@ -34,7 +34,7 @@ export class PartiesRepository {
   }
 
   findRawByUid(uid: string) {
-    return this.prisma.party.findUniqueOrThrow({ where: { uid }, select: { id: true, uid: true, name: true } });
+    return this.prisma.party.findUniqueOrThrow({ where: { uid }, select: { id: true, uid: true, name: true, currency: true } });
   }
 
   async lastActivityByParty(): Promise<Record<number, Date | null>> {

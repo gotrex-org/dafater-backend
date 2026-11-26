@@ -16,7 +16,7 @@ export class BalancesService {
   stockOf(productId: number, warehouseId?: number) { return this.repo.stockOf(productId, warehouseId); }
   unitCost(productId: number, fifo?: FifoResult) { return this.repo.unitCost(productId, fifo); }
   saleCosting(productId: number, fifo?: FifoResult) { return this.repo.saleCosting(productId, fifo); }
-  usdFifo() { return this.repo.usdFifo(); }
+  usdFifo(before?: Date) { return this.repo.usdFifo(before); }
   warehouseStock(warehouseId: number) { return this.repo.warehouseStock(warehouseId); }
   warehouseValue(warehouseId: number) { return this.repo.warehouseValue(warehouseId); }
   totalInventoryValue() { return this.repo.totalInventoryValue(); }
