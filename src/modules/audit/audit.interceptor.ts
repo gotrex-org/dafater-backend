@@ -135,10 +135,10 @@ const BEFORE_FETCH: Record<
   invoices: (p, uid) => p.invoice.findUnique({
     where: { uid },
     select: {
-      date: true, paid: true, note: true,
+      date: true, paid: true, note: true, pending: true,
       party: { select: { name: true } },
       warehouse: { select: { name: true } },
-      items: { select: { productId: true, qty: true, price: true, product: { select: { name: true } } } },
+      items: { select: { productId: true, qty: true, price: true, product: { select: { uid: true, name: true } } } },
     },
   }),
   parties:       (p, uid) => p.party.findUnique({ where: { uid }, select: { name: true, phone: true } }),
@@ -149,7 +149,7 @@ const BEFORE_FETCH: Record<
       date: true, note: true,
       client: { select: { name: true } },
       supplier: { select: { name: true } },
-      items: { select: { productId: true, qty: true, price: true, product: { select: { name: true } } } },
+      items: { select: { productId: true, qty: true, price: true, product: { select: { uid: true, name: true } } } },
     },
   }),
   products:      (p, uid) => p.product.findUnique({ where: { uid }, select: { name: true, unit: true } }),
@@ -235,32 +235,82 @@ function computeDiff(
   return Object.keys(changes).length ? changes : undefined;
 }
 
+/**
+ * التعديل المطلوب على فاتورة (body الطلب، بالـ uid) بنفس شكل رد الفاتورة اللي
+ * computeInvoiceLikeDiff بيقارن بيه: أسماء الطرف والمخزن والأصناف بدل المعرّفات.
+ */
+async function requestedInvoice(p: PrismaService, dto: any) {
+  if (!dto || !Array.isArray(dto.items)) return null;
+  const productUids = [...new Set<string>(dto.items.map((i: any) => i.productId).filter(Boolean))];
+  const [party, warehouse, products] = await Promise.all([
+    dto.partyId ? p.party.findUnique({ where: { uid: dto.partyId }, select: { name: true } }) : null,
+    dto.warehouseId ? p.warehouse.findUnique({ where: { uid: dto.warehouseId }, select: { name: true } }) : null,
+    p.product.findMany({ where: { uid: { in: productUids } }, select: { uid: true, name: true } }),
+  ]);
+  const nameOf = new Map(products.map((x) => [x.uid, x.name]));
+  return {
+    date: dto.date ? new Date(dto.date).toISOString() : undefined,
+    paid: dto.paid ?? 0,
+    note: dto.note ?? null,
+    pending: dto.pending,
+    party: party ? { name: party.name } : null,
+    warehouse: warehouse ? { name: warehouse.name } : null,
+    items: dto.items.map((i: any) => ({
+      qty: i.qty, price: i.price, product: { id: i.productId, name: nameOf.get(i.productId) ?? 'صنف' },
+    })),
+  };
+}
+
 // Invoice/deal line items are fully replaced on every update (deleteMany + create),
-// so item rows get a new uid each time — match before/after by productId instead.
+// so item rows get a new uid each time — match before/after by product instead.
 function computeItemsDiff(
   beforeItems: any[] = [],
   afterItems: any[] = [],
 ): Record<string, { from: any; to: any }> {
   const changes: Record<string, { from: any; to: any }> = {};
-  const keyOf = (it: any) => (it.productId != null ? `p${it.productId}` : (it.product?.name ?? 'صنف'));
+  // نفس الصنف قبل وبعد لازم يطلع بنفس المفتاح: اللقطة القديمة من الداتابيز فيها
+  // product.uid، والرد بعد UidSerializer فيه product.id = الـ uid (والـ productId
+  // الرقمي مش موجود). المقارنة بالرقم الداخلي كانت بتطلّع كل صنف «محذوف ومضاف».
+  const keyOf = (it: any) => {
+    const uid = it.product?.uid ?? (typeof it.product?.id === 'string' ? it.product.id : undefined)
+      ?? (typeof it.productId === 'string' ? it.productId : undefined);
+    return uid ? `p${uid}` : (it.product?.name ?? 'صنف');
+  };
   const nameOf = (it: any) => it.product?.name ?? 'صنف';
 
-  const beforeMap = new Map(beforeItems.map((it) => [keyOf(it), it]));
-  const afterMap   = new Map(afterItems.map((it) => [keyOf(it), it]));
+  // نفس الصنف ممكن يتكرر في أكتر من سطر — كل سطوره بتتجمع تحت مفتاح واحد،
+  // وإلا Map كان بيحتفظ بآخر سطر بس ويقارنه.
+  const group = (items: any[]) => {
+    const m = new Map<string, any[]>();
+    for (const it of items) m.set(keyOf(it), [...(m.get(keyOf(it)) ?? []), it]);
+    return m;
+  };
+  const lineTxt = (it: any) => `${it.qty} × ${it.price}`;
+  const linesTxt = (its: any[]) => its.map(lineTxt).join(' + ');
+  const sortedTxt = (its: any[]) => its.map(lineTxt).sort().join(' + ');
 
-  for (const [key, b] of beforeMap) {
-    const name = nameOf(b);
-    const a = afterMap.get(key);
-    if (!a) {
-      changes[`صنف محذوف — ${name}`] = { from: `${b.qty} × ${b.price}`, to: null };
+  const beforeMap = group(beforeItems);
+  const afterMap  = group(afterItems);
+
+  for (const [key, bs] of beforeMap) {
+    const name = nameOf(bs[0]);
+    const as = afterMap.get(key);
+    if (!as) {
+      changes[`صنف محذوف — ${name}`] = { from: linesTxt(bs), to: null };
       continue;
     }
-    if (a.price !== b.price) changes[`السعر — ${name}`] = { from: b.price, to: a.price };
-    if (a.qty !== b.qty) changes[`الكمية — ${name}`] = { from: b.qty, to: a.qty };
+    if (bs.length === 1 && as.length === 1) {
+      const [b] = bs; const [a] = as;
+      if (a.price !== b.price) changes[`السعر — ${name}`] = { from: b.price, to: a.price };
+      if (a.qty !== b.qty) changes[`الكمية — ${name}`] = { from: b.qty, to: a.qty };
+    } else if (sortedTxt(bs) !== sortedTxt(as)) {
+      // صنف في أكتر من سطر: السطور كلها قبل وبعد
+      changes[`سطور الصنف — ${name}`] = { from: sortedTxt(bs), to: sortedTxt(as) };
+    }
   }
-  for (const [key, a] of afterMap) {
+  for (const [key, as] of afterMap) {
     if (!beforeMap.has(key)) {
-      changes[`صنف مضاف — ${nameOf(a)}`] = { from: null, to: `${a.qty} × ${a.price}` };
+      changes[`صنف مضاف — ${nameOf(as[0])}`] = { from: null, to: linesTxt(as) };
     }
   }
   return changes;
@@ -287,6 +337,8 @@ function computeInvoiceLikeDiff(
     const fromWh = before.warehouse?.name ?? null;
     const toWh   = after.warehouse?.name ?? null;
     if (fromWh !== toWh) changes['المخزن'] = { from: fromWh, to: toWh };
+    // ترحيل فاتورة معلقة
+    if (before.pending === true && after.pending === false) changes['الحالة'] = { from: 'معلقة', to: 'مرحّلة' };
   } else {
     const fromClient = before.client?.name ?? null;
     const toClient   = after.client?.name ?? null;
@@ -339,7 +391,7 @@ function buildSummary(entity: string, snap: any): string | null {
       return `${s.product?.name ?? 'صنف'} ${s.qty > 0 ? '+' : ''}${n(s.qty)}${s.warehouse?.name ? ' — ' + s.warehouse.name : ''}`;
     case 'invoices': {
       const who = s.party?.name ? ` — ${s.kind === 'SALE' ? 'العميل' : 'المورد'}: ${s.party.name}` : '';
-      return `فاتورة ${s.kind === 'SALE' ? 'بيع' : 'شراء'} #${n(s.no)}${who}${itemsTxt}${moneyTxt(s)}${placeTxt(s)}`;
+      return `فاتورة ${s.kind === 'SALE' ? 'بيع' : 'شراء'}${s.pending ? ' معلقة' : ''} #${n(s.no)}${who}${itemsTxt}${moneyTxt(s)}${placeTxt(s)}`;
     }
     case 'deals': {
       const who = [s.client?.name ? `عميل ${s.client.name}` : '', s.supplier?.name ? `مورد ${s.supplier.name}` : ''].filter(Boolean).join(' / ');
@@ -485,10 +537,14 @@ export class AuditInterceptor implements NestInterceptor {
           const summary = isDeleteTxn
             ? describeTxnDelete(snapshot)
             : (buildSummary(entity, fullSnapshot) ?? body?.no ?? body?.name ?? body?.summary ?? body?.clientName ?? body?.driverName ?? null);
-          const diff = action === 'UPDATE' && before && body
+          // تعديل فاتورة من غير المالك بيرجع { pending: true } بس (الفاتورة ما اتغيّرتش لحد
+          // الموافقة) — فالمقارنة بتبقى مع التعديل المطلوب نفسه، مش مع الرد.
+          const isEditRequest = entity === 'invoices' && action === 'UPDATE' && body?.pending === true && body?.id == null;
+          const after = isEditRequest ? await requestedInvoice(this.prisma, req.body).catch(() => null) : body;
+          const diff = action === 'UPDATE' && before && after
             ? (entity === 'invoices' || entity === 'deals')
-              ? computeInvoiceLikeDiff(entity, before, body)
-              : computeDiff(before, body)
+              ? computeInvoiceLikeDiff(entity, before, after)
+              : computeDiff(before, after)
             : undefined;
 
           await this.prisma.auditLog

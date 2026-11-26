@@ -43,7 +43,7 @@ export interface PurchaseLine {
   qty: number;
 }
 
-const PURCHASE = { kind: 'PURCHASE' as const, fake: false };
+const PURCHASE = { kind: 'PURCHASE' as const, fake: false, pending: false };
 const DEAL_BUY_TX = 'شراء خارجي';
 
 // «سجّلها»: أول مستخدم سجّل حركة المستند — الفاتورة والبيع الخارجي مالهمش createdBy

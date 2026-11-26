@@ -90,6 +90,14 @@ export class InvoicesController {
     return this.service.setArchived(id, dto.archived);
   }
 
+  // ترحيل فاتورة بيع معلقة — بيتطلب رصيد فعلي في مخزن الفاتورة. ما بيغيّرش بياناتها،
+  // فبيتنفّذ مباشرة من غير موافقة المالك. الإلغاء = حذف الفاتورة (DELETE :id).
+  @Patch(':id/post')
+  @Permissions('invoices.edit')
+  post(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.service.post(id, user?.intId);
+  }
+
   // تابات العربيات: تاب لكل عربية بأصنافها ومصاريفها في نافذتها الزمنية
   @Get(':id/manifest-tabs')
   manifestTabs(@Param('id') id: string) {
@@ -120,9 +128,13 @@ export class InvoicesController {
   }
 
   @Patch(':id')
-  update(@Param('id') id: string, @Body() dto: UpdateInvoiceDto, @CurrentUser() user: any) {
-    // المالك بس بيعدّل مباشرة — أي حد تاني تعديله بيستنى موافقة المالك
+  async update(@Param('id') id: string, @Body() dto: UpdateInvoiceDto, @CurrentUser() user: any) {
+    // المالك بس بيعدّل مباشرة — أي حد تاني تعديله بيستنى موافقة المالك.
+    // «حفظ وترحيل» من غير تغيير في البيانات = ترحيل بس، ومش محتاج موافقة.
     if (!user?.isPrimary) {
+      // نفس صلاحية زرار «ترحيل» (PATCH :id/post): تعديل فاتورة
+      const canPost = !!user?.admin || !!user?.views?.includes('invoices.edit');
+      if (canPost && (await this.service.isPostOnly(id, dto))) return this.service.post(id, user?.intId);
       this.service.validate(dto);
       return this.edits.request(id, dto, user?.intId);
     }

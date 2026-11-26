@@ -58,7 +58,7 @@ export class DiscountsRepository {
   private async goodsVolume(partyId: number, from: Date, to: Date, role?: string): Promise<number> {
     const kind = role === 'CLIENT' ? 'SALE' : 'PURCHASE';
     const items = await this.prisma.invoiceItem.findMany({
-      where: { invoice: { partyId, kind, fake: false, date: { gte: from, lt: to } } },
+      where: { invoice: { partyId, kind, fake: false, pending: false, date: { gte: from, lt: to } } },
       select: { qty: true, price: true },
     });
     return items.reduce((s, it) => s + it.qty * it.price, 0);

@@ -39,7 +39,7 @@ export class ProductsRepository {
     // وسعر الوكيل لتحويل الحركات بالدولار للمصري.
     const [items, dealItems, returnItems, adjustments, loans, rates] = await Promise.all([
       this.prisma.invoiceItem.findMany({
-        where: { productId: product.id },
+        where: { productId: product.id, invoice: { pending: false } }, // المعلقة مالهاش حركة لحد الترحيل
         include: { invoice: { include: { party: true, warehouse: true } } },
       }),
       this.prisma.dealItem.findMany({

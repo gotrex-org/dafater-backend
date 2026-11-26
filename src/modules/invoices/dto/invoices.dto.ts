@@ -46,6 +46,8 @@ export class CreateInvoiceDto {
   @IsOptional() @IsNumber() paid?: number;
   @IsOptional() @IsNumber() discount?: number;
   @IsOptional() @IsBoolean() fake?: boolean;
+  // فاتورة بيع معلقة — بدون أي تأثير لحد ما تترحّل (فاتورة البيع بس)
+  @IsOptional() @IsBoolean() pending?: boolean;
   @IsOptional() @IsString() treasuryId?: string;
   @IsOptional() @IsString() note?: string;
   // EGP-per-USD rate for a dollar (USD) invoice; omitted for EGP invoices
@@ -70,6 +72,8 @@ export class UpdateInvoiceDto {
   @IsOptional() @IsNumber() paid?: number;
   @IsOptional() @IsNumber() discount?: number;
   @IsOptional() @IsBoolean() fake?: boolean;
+  // فاتورة بيع معلقة — بدون أي تأثير لحد ما تترحّل (فاتورة البيع بس)
+  @IsOptional() @IsBoolean() pending?: boolean;
   @IsOptional() @IsString() treasuryId?: string;
   @IsOptional() @IsString() note?: string;
   @IsOptional() @IsNumber() exchangeRate?: number;

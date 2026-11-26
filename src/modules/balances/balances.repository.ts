@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { computeUsdFifo, type FifoResult } from '../../common/usd-fifo';
+import { computeStock } from '../../common/stock';
 
 @Injectable()
 export class BalancesRepository {
@@ -115,35 +116,7 @@ export class BalancesRepository {
    * المخازن مع بعض — وده اللي بيتعرض في كارت الصنف.
    */
   async stockOf(productId: number, warehouseId?: number): Promise<number> {
-    // `undefined` في شرط Prisma معناها «متفلترش بالحقل ده» — فنفس الكود بيخدم
-    // مخزن واحد والإجمالي.
-    const items = await this.prisma.invoiceItem.findMany({
-      where: { productId, invoice: { warehouseId, fake: false } },
-      select: { qty: true, invoice: { select: { kind: true } } },
-    });
-    let qty = 0;
-    for (const it of items) qty += it.invoice.kind === 'PURCHASE' ? it.qty : -it.qty;
-    // Returns move stock the opposite way to the sale/purchase they reverse: a SALE return
-    // brings goods back (qty +), a PURCHASE return sends goods out to the supplier (qty -).
-    const returnItems = await this.prisma.returnItem.findMany({
-      where: { productId, return: { warehouseId } },
-      select: { qty: true, return: { select: { kind: true } } },
-    });
-    for (const it of returnItems) qty += it.return.kind === 'SALE' ? it.qty : -it.qty;
-    const adj = await this.prisma.adjustment.aggregate({
-      where: { productId, warehouseId },
-      _sum: { qty: true },
-    });
-    qty += adj._sum.qty || 0;
-    const loans = await this.prisma.loan.findMany({
-      where: { productId, warehouseId },
-      select: { qty: true, returnedQty: true, cashReturnedQty: true },
-    });
-    for (const loan of loans) {
-      qty -= loan.qty;
-      qty += loan.returnedQty ?? 0;
-    }
-    return qty;
+    return computeStock(this.prisma, productId, warehouseId);
   }
 
   /**
@@ -227,7 +200,7 @@ export class BalancesRepository {
 
     const [items, returns, adjustments, loans] = await Promise.all([
       this.prisma.invoiceItem.findMany({
-        where: { productId, invoice: { fake: false } },
+        where: { productId, invoice: { fake: false, pending: false } },
         select: { id: true, qty: true, price: true, invoice: { select: { id: true, kind: true, date: true } } },
       }),
       this.prisma.returnItem.findMany({

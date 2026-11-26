@@ -6,6 +6,13 @@ import { paginate } from '../../common/pagination';
 import { INVOICE_CHARGES_TX_TYPE } from '../../common/activity';
 import { assertCashCurrency } from '../../common/currency-guard';
 import { CreateInvoiceDto, UpdateInvoiceDto, CommissionDto } from './dto/invoices.dto';
+import { assertSaleStock } from '../../common/stock';
+
+// قفل لكل مخزن طول الـ transaction: فاتورتين بيع على نفس المخزن في نفس اللحظة
+// بيستنوا بعض، فما يبيعوش نفس الرصيد مرتين. المفتاح الأول ثابت عشان ما يتقاطعش مع أقفال تانية.
+const STOCK_LOCK = 7311;
+const lockWarehouse = (tx: Prisma.TransactionClient, warehouseId: number) =>
+  tx.$executeRaw`SELECT pg_advisory_xact_lock(${STOCK_LOCK}::int, ${warehouseId}::int)`;
 
 // كل endpoint بيرجّع فاتورة بيستخدم الـ include ده — عشان الفاتورة اللي بتوصل
 // للمحرر تبقى كاملة بنفس البيانات اللي اتسجّلت، الخزنة من ضمنها، من أي شاشة
@@ -59,9 +66,17 @@ export class InvoicesRepository {
           ? tx.treasuryAccount.findUniqueOrThrow({ where: { uid: dto.treasuryId }, select: { id: true, currency: true } })
           : Promise.resolve(null),
       ]);
+      // معلقة = فاتورة بيع بس، والوهمية مستند من الأساس فمش بتبقى معلقة.
+      const pending = isSale && !dto.fake && !!dto.pending;
+      const effective = !dto.fake && !pending;
+      // البيع من رصيد فعلي فقط. القفل على المخزن بيمنع فاتورتين في نفس اللحظة يبيعوا نفس الرصيد.
+      if (effective && isSale) {
+        await lockWarehouse(tx, warehouse.id);
+        await assertSaleStock(tx, { kind: dto.kind, warehouseId: warehouse.id, items: dto.items });
+      }
       const { create: itemsCreate, resolved: resolvedItems } = await this.buildItems(tx, dto.items);
       const { create: chargesCreate, names: chargeNames } = await this.buildCharges(tx, dto.charges);
-      if (!dto.fake && paid > 0 && treasury) assertCashCurrency(party.currency, treasury.currency);
+      if (effective && paid > 0 && treasury) assertCashCurrency(party.currency, treasury.currency);
       const no = dto.no?.trim() || (await this.nextNo(tx, party.id));
 
       // الفاتورة لا تحمل سعراً خاصاً بها: السعر يأتي من الوكيل (دورة الدولار).
@@ -78,6 +93,7 @@ export class InvoicesRepository {
           paid,
           discount,
           fake: !!dto.fake,
+          pending,
           treasuryId: treasury?.id ?? null,
           note: dto.note,
           commissionAmount: null,
@@ -87,8 +103,9 @@ export class InvoicesRepository {
         },
       });
 
-      // Fake invoice = document only: no ledger/treasury movements at all.
-      const txns = dto.fake ? [] : this.buildTxns(invoice.id, { ...computed, party, treasury, date, no, chargeNames, items: resolvedItems, exchangeRate: rate ?? 0 });
+      // Fake invoice = document only, and a pending one has no effect until posted:
+      // no ledger/treasury movements at all.
+      const txns = !effective ? [] : this.buildTxns(invoice.id, { ...computed, party, treasury, date, no, chargeNames, items: resolvedItems, exchangeRate: rate ?? 0 });
       if (txns.length) await tx.transaction.createMany({ data: txns });
 
       return tx.invoice.findUnique({ where: { id: invoice.id }, include: INVOICE_INCLUDE });
@@ -109,9 +126,18 @@ export class InvoicesRepository {
     const date = new Date(dto.date);
 
     return this.prisma.$transaction(async (tx) => {
-      const existing = await tx.invoice.findUniqueOrThrow({ where: { uid: id }, select: { id: true, kind: true, no: true, commissionAmount: true, commissionTo: true, paid: true, treasuryId: true, partyId: true } });
+      const existing = await tx.invoice.findUniqueOrThrow({
+        where: { uid: id },
+        select: {
+          id: true, kind: true, no: true, commissionAmount: true, commissionTo: true, paid: true, treasuryId: true, partyId: true,
+          fake: true, pending: true, warehouseId: true, items: { select: { productId: true, qty: true } },
+        },
+      });
       const { id: invId, kind, no } = existing;
       const isSale = kind === InvoiceKind.SALE;
+      // المعلقة بتفضل معلقة لحد الترحيل (pending: false). الفاتورة المرحّلة ما بترجعش معلقة.
+      const pending = isSale && !dto.fake && existing.pending && (dto.pending ?? true);
+      const effective = !dto.fake && !pending;
 
       // نمسح كل الحركات ونعيد بناء عمولات البنود من buildTxns، بس نحفظ عمولة الفاتورة (اللي
       // اتسجّلت من شاشة التفاصيل updateCommission) ونعيد ترحيلها بعدين — قبل كده كانت بتتمسح.
@@ -124,12 +150,23 @@ export class InvoicesRepository {
           ? tx.treasuryAccount.findUniqueOrThrow({ where: { uid: dto.treasuryId }, select: { id: true, currency: true } })
           : Promise.resolve(null),
       ]);
+      // البيع من رصيد فعلي فقط (نفس قاعدة الإضافة)، والرصيد من غير كميات الفاتورة دي نفسها.
+      if (effective && isSale) {
+        await lockWarehouse(tx, warehouse.id);
+        await assertSaleStock(tx, {
+          kind,
+          warehouseId: warehouse.id,
+          items: dto.items,
+          invoiceId: invId,
+          previous: { warehouseId: existing.warehouseId, items: existing.items, effective: !existing.fake && !existing.pending },
+        });
+      }
       const { create: itemsCreate, resolved: resolvedItems } = await this.buildItems(tx, dto.items);
       const { create: chargesCreate, names: chargeNames } = await this.buildCharges(tx, dto.charges);
 
       // مدفوع قديم لم يتغيّر يبقى كما هو، حتى يمكن تعديل باقي الفاتورة.
       const samePaid = existing.paid === paid && existing.treasuryId === (treasury?.id ?? null) && existing.partyId === party.id;
-      if (!dto.fake && paid > 0 && treasury && !samePaid) assertCashCurrency(party.currency, treasury.currency);
+      if (effective && paid > 0 && treasury && !samePaid) assertCashCurrency(party.currency, treasury.currency);
 
       // الفاتورة لا تحمل سعراً خاصاً بها: السعر يأتي من الوكيل (دورة الدولار).
       const rate: number | null = null;
@@ -144,6 +181,7 @@ export class InvoicesRepository {
           paid,
           discount,
           fake: !!dto.fake,
+          pending,
           treasuryId: treasury?.id ?? null,
           note: dto.note ?? null,
           // متتصفّرش العمولة — بتفضل زي ما هي (بتتظبط من updateCommission بس).
@@ -152,11 +190,11 @@ export class InvoicesRepository {
         },
       });
 
-      const txns = dto.fake ? [] : this.buildTxns(invId, { ...computed, party, treasury, date, no, isSale, chargeNames, items: resolvedItems, exchangeRate: rate ?? 0 });
+      const txns = !effective ? [] : this.buildTxns(invId, { ...computed, party, treasury, date, no, isSale, chargeNames, items: resolvedItems, exchangeRate: rate ?? 0 });
       if (txns.length) await tx.transaction.createMany({ data: txns });
 
       // إعادة ترحيل عمولة الفاتورة المحفوظة (لو موجودة) — لأن deleteMany مسحت صفها فوق.
-      if (!dto.fake && existing.commissionAmount && existing.commissionAmount > 0 && existing.commissionTo) {
+      if (effective && existing.commissionAmount && existing.commissionAmount > 0 && existing.commissionTo) {
         const cp = await tx.party.findFirst({ where: { name: existing.commissionTo }, select: { id: true } });
         if (cp) {
           await tx.transaction.create({
@@ -300,13 +338,13 @@ export class InvoicesRepository {
     const inv = await this.prisma.invoice.findUnique({
       where: { uid: invoiceUid },
       select: {
-        partyId: true, date: true, discount: true, fake: true, currency: true,
+        partyId: true, date: true, discount: true, fake: true, pending: true, currency: true,
         items: { select: { qty: true, price: true, product: { select: { name: true } } } },
         charges: { orderBy: { id: 'asc' }, select: { qty: true, price: true, chargeType: { select: { name: true } } } },
       },
     });
     // الفاتورة الوهمية مالهاش حركات — العميل مايشوفهاش أصلاً في كشفه.
-    if (!inv || inv.fake || !allowed.has(inv.partyId)) return null;
+    if (!inv || inv.fake || inv.pending || !allowed.has(inv.partyId)) return null;
 
     const s = await this.sheet(invoiceUid);
     if (!s) return null;
@@ -351,7 +389,7 @@ export class InvoicesRepository {
     if (!ids) return [];
     return this.prisma.invoice.findMany({
       // المؤرشفة مابتظهرش للعميل زي ما مابتظهرش في السيستم الداخلي.
-      where: { partyId: { in: ids }, fake: false, hidden: false },
+      where: { partyId: { in: ids }, fake: false, pending: false, hidden: false },
       orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
       select: { uid: true, no: true, date: true, currency: true },
     });
@@ -363,9 +401,9 @@ export class InvoicesRepository {
     if (!ids) return false;
     const inv = await this.prisma.invoice.findUnique({
       where: { uid: invoiceUid },
-      select: { partyId: true, fake: true },
+      select: { partyId: true, fake: true, pending: true },
     });
-    return !!inv && !inv.fake && ids.includes(inv.partyId);
+    return !!inv && !inv.fake && !inv.pending && ids.includes(inv.partyId);
   }
 
   setHidden(uid: string, hidden: boolean) {
@@ -392,7 +430,7 @@ export class InvoicesRepository {
   async syncLastPrices(productIds: number[]) {
     for (const productId of productIds) {
       const last = (kind: InvoiceKind) => this.prisma.invoiceItem.findFirst({
-        where: { productId, price: { gt: 0 }, invoice: { kind, fake: false, currency: 'EGP' } },
+        where: { productId, price: { gt: 0 }, invoice: { kind, fake: false, pending: false, currency: 'EGP' } },
         orderBy: [{ invoice: { date: 'desc' } }, { invoiceId: 'desc' }, { id: 'desc' }],
         select: { price: true },
       });

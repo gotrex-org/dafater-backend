@@ -428,7 +428,7 @@ export class TransactionsService {
 
     if (mode === 'invoices' && dto.invoiceIds?.length) {
       const items = await this.prisma.invoiceItem.findMany({
-        where: { invoice: { uid: { in: dto.invoiceIds }, kind: 'PURCHASE', fake: false } },
+        where: { invoice: { uid: { in: dto.invoiceIds }, kind: 'PURCHASE', fake: false, pending: false } },
         select: { id: true, qty: true },
       });
       for (const it of items) targets.push({ itemId: it.id, weight: it.qty > 0 ? it.qty : 1 });
@@ -438,7 +438,7 @@ export class TransactionsService {
         if (!gi?.productId) continue;
         // آخر بند شراء للصنف، لأن التكلفة (unitCost) بتتحسب من آخر فاتورة شراء.
         const item = await this.prisma.invoiceItem.findFirst({
-          where: { product: { uid: gi.productId }, invoice: { kind: 'PURCHASE', fake: false } },
+          where: { product: { uid: gi.productId }, invoice: { kind: 'PURCHASE', fake: false, pending: false } },
           orderBy: [{ invoice: { date: 'desc' } }, { id: 'desc' }],
           select: { id: true },
         });
@@ -475,7 +475,7 @@ export class TransactionsService {
     const ids = products.filter((p) => { const n = normalizeAr(p.name); return words.every((w) => n.includes(w)); }).map((p) => p.id);
     if (!ids.length) return [];
     const items = await this.prisma.invoiceItem.findMany({
-      where: { productId: { in: ids }, invoice: { kind: 'PURCHASE', fake: false } },
+      where: { productId: { in: ids }, invoice: { kind: 'PURCHASE', fake: false, pending: false } },
       select: {
         qty: true,
         product: { select: { uid: true, name: true, unit: true } },
@@ -506,7 +506,7 @@ export class TransactionsService {
     }
     if (!dto.freightInvoiceId || !dto.freightProductId) throw new BadRequestException('اختر الصنف وفاتورة الشراء');
     const item = await this.prisma.invoiceItem.findFirst({
-      where: { product: { uid: dto.freightProductId }, invoice: { uid: dto.freightInvoiceId, kind: 'PURCHASE', fake: false } },
+      where: { product: { uid: dto.freightProductId }, invoice: { uid: dto.freightInvoiceId, kind: 'PURCHASE', fake: false, pending: false } },
       select: { productId: true, invoiceId: true, product: { select: { name: true } }, invoice: { select: { no: true } } },
     });
     if (!item) throw new BadRequestException('الصنف غير موجود في فاتورة الشراء المحددة');

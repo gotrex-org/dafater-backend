@@ -79,6 +79,7 @@ export class ReturnsRepository {
           where: { uid: dto.invoiceId },
           include: { items: true },
         });
+        if (invoice.pending) throw new BadRequestException('لا يمكن عمل مرتجع من فاتورة معلقة. رحّل الفاتورة أولاً');
         invoiceId = invoice.id;
         const soldByProduct = new Map<number, number>();
         for (const it of invoice.items) soldByProduct.set(it.productId, (soldByProduct.get(it.productId) || 0) + it.qty);

@@ -113,7 +113,7 @@ export class DriverTripsRepository {
       where: {
         partyId,
         kind: 'SALE',
-        fake: false,
+        fake: false, pending: false,
         AND: [{ OR: [{ items: { some: { product: { service: true } } } }, { charges: { some: {} } }] }],
         OR: [
           { driverTrip: { is: null } },

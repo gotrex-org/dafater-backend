@@ -186,7 +186,7 @@ export class SettlementRepository {
   purchaseLines(supplierIds: number[]) {
     return this.prisma.invoiceItem.findMany({
       where: {
-        invoice: { partyId: { in: supplierIds }, kind: 'PURCHASE', fake: false },
+        invoice: { partyId: { in: supplierIds }, kind: 'PURCHASE', fake: false, pending: false },
         product: { service: false },
       },
       select: {
@@ -216,7 +216,7 @@ export class SettlementRepository {
     return this.prisma.invoice.findMany({
       where: {
         kind: 'SALE',
-        fake: false,
+        fake: false, pending: false,
         ...(productIds ? { items: { some: { productId: { in: productIds } } } } : {}),
         // الفلترة على المحدد فقط عند الطلب — أما الـ include فيقصر الصفوف على
         // هذا الشريك دائماً، وإلا قُرئت صفوف شركاء آخرين في شاشة الاختيار.
@@ -245,7 +245,7 @@ export class SettlementRepository {
       where: {
         uid: { in: uids },
         kind: 'SALE',
-        fake: false,
+        fake: false, pending: false,
         ...(productIds ? { items: { some: { productId: { in: productIds } } } } : {}),
       },
       select: { id: true, uid: true },
@@ -283,7 +283,7 @@ export class SettlementRepository {
   /** فواتير الشراء من موردين الاسم — للاختيار كعربيات، ومعلّم على المختار للاسم ده. */
   truckCandidates(supplierIds: number[], partnerId: number) {
     return this.prisma.invoice.findMany({
-      where: { kind: 'PURCHASE', fake: false, partyId: { in: supplierIds } },
+      where: { kind: 'PURCHASE', fake: false, pending: false, partyId: { in: supplierIds } },
       include: {
         party: { select: { name: true } },
         partnerTrucks: { where: { partnerId }, select: { id: true } },
@@ -299,7 +299,7 @@ export class SettlementRepository {
   /** ids فواتير الشراء المسموح اختيارها كعربيات: من مورد الاسم وحقيقية. */
   async truckInvoiceIdsByUid(uids: string[], supplierIds: number[]) {
     const invoices = await this.prisma.invoice.findMany({
-      where: { uid: { in: uids }, kind: 'PURCHASE', fake: false, partyId: { in: supplierIds } },
+      where: { uid: { in: uids }, kind: 'PURCHASE', fake: false, pending: false, partyId: { in: supplierIds } },
       select: { id: true, uid: true },
     });
     const map = new Map(invoices.map((i) => [i.uid, i.id]));
@@ -354,7 +354,7 @@ export class SettlementRepository {
     const where = { productId: { in: productIds } };
     const [items, returns, adjustments, loans] = await Promise.all([
       this.prisma.invoiceItem.findMany({
-        where: { ...where, invoice: { fake: false } },
+        where: { ...where, invoice: { fake: false, pending: false } },
         select: {
           id: true, qty: true, price: true, productId: true,
           invoice: {
@@ -402,7 +402,7 @@ export class SettlementRepository {
     return this.prisma.invoice.findMany({
       where: {
         kind: 'PURCHASE',
-        fake: false,
+        fake: false, pending: false,
         // قائمة فارغة = لا مورد محدد، فلا فاتورة تُطابق
         partyId: { in: supplierIds },
         ...(productIds ? { items: { some: { productId: { in: productIds } } } } : {}),
@@ -433,7 +433,7 @@ export class SettlementRepository {
       where: {
         uid: { in: uids },
         kind: 'PURCHASE',
-        fake: false,
+        fake: false, pending: false,
         partyId: { in: supplierIds },
         ...(productIds ? { items: { some: { productId: { in: productIds } } } } : {}),
       },
@@ -552,7 +552,7 @@ export class SettlementRepository {
   /** فواتير شراء المورد — دي اللي بتتخصم من رصيد الإيداعات. */
   supplierInvoices(supplierId: number) {
     return this.prisma.invoice.findMany({
-      where: { partyId: supplierId, kind: 'PURCHASE', fake: false },
+      where: { partyId: supplierId, kind: 'PURCHASE', fake: false, pending: false },
       select: {
         uid: true, no: true, date: true, discount: true, currency: true, exchangeRate: true,
         items: { select: { qty: true, price: true } },

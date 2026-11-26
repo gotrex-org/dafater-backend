@@ -54,7 +54,7 @@ export class ReportsService {
   private async goodsCosting(from?: string, to?: string) {
     const date = this.range(from, to);
     const invoices = await this.prisma.invoice.findMany({
-      where: { fake: false, ...(date ? { date } : {}) },
+      where: { fake: false, pending: false, ...(date ? { date } : {}) },
       select: {
         kind: true, discount: true,
         items: { select: { id: true, qty: true, price: true, productId: true, product: { select: { uid: true, name: true, unit: true, service: true } } } },
@@ -202,7 +202,7 @@ export class ReportsService {
       _sum: { credit: true, debit: true },
     });
     const purchaseCommAgg = await this.prisma.invoice.aggregate({
-      where: { kind: InvoiceKind.PURCHASE, fake: false, ...(date ? { date } : {}) },
+      where: { kind: InvoiceKind.PURCHASE, fake: false, pending: false, ...(date ? { date } : {}) },
       _sum: { commissionAmount: true },
     });
     const dealCommAgg = await this.prisma.transaction.aggregate({
@@ -273,11 +273,11 @@ export class ReportsService {
     const dateWhere = date ? { date } : {};
 
     const charges = await this.prisma.invoiceCharge.findMany({
-      where: { invoice: { fake: false, ...dateWhere } },
+      where: { invoice: { fake: false, pending: false, ...dateWhere } },
       select: { qty: true, price: true, chargeType: { select: { name: true } }, invoice: { select: { kind: true } } },
     });
     const legacy = await this.prisma.invoiceItem.findMany({
-      where: { product: { service: true }, invoice: { fake: false, ...dateWhere } },
+      where: { product: { service: true }, invoice: { fake: false, pending: false, ...dateWhere } },
       select: { qty: true, price: true, product: { select: { name: true } }, invoice: { select: { kind: true } } },
     });
     // بنود الشحن على عمليات البيع الخارجي — إيراد على العميل زي فاتورة البيع.
@@ -307,7 +307,7 @@ export class ReportsService {
     const driverExtras = await sumType(['driverDelay', 'driverAdvance', 'driverWeightDiff', 'driverTea'], 'cashOut');
     // ناولون فواتير البيع المربوطة بعربية — تكلفة شحن على العربية (نفس ربح كل عربية).
     const freightAgg = await this.prisma.transaction.aggregate({
-      where: { type: FREIGHT_TX_TYPE, invoice: { kind: InvoiceKind.SALE, fake: false, manifests: { some: {} } }, ...dateWhere },
+      where: { type: FREIGHT_TX_TYPE, invoice: { kind: InvoiceKind.SALE, fake: false, pending: false, manifests: { some: {} } }, ...dateWhere },
       _sum: { cashOut: true, cashIn: true },
     });
     // + ناولون عمليات البيع الخارجي المربوطة بعربية — نفس المعاملة.
@@ -411,7 +411,7 @@ export class ReportsService {
   private saleInvoices(from?: string, to?: string) {
     const date = this.range(from, to);
     return this.prisma.invoice.findMany({
-      where: { kind: InvoiceKind.SALE, fake: false, ...(date ? { date } : {}) },
+      where: { kind: InvoiceKind.SALE, fake: false, pending: false, ...(date ? { date } : {}) },
       select: { date: true, party: { select: { uid: true, name: true } }, items: { select: { qty: true, price: true, product: { select: { uid: true, name: true, unit: true } } } } },
     });
   }
@@ -439,7 +439,7 @@ export class ReportsService {
   async topParties(kind: InvoiceKind, from?: string, to?: string, limit = 20) {
     const date = this.range(from, to);
     const invoices = await this.prisma.invoice.findMany({
-      where: { kind, fake: false, ...(date ? { date } : {}) },
+      where: { kind, fake: false, pending: false, ...(date ? { date } : {}) },
       select: { party: { select: { uid: true, name: true } }, items: { select: { qty: true, price: true } } },
     });
     const byParty = new Map<string, { name: string; total: number; count: number }>();
@@ -516,7 +516,7 @@ export class ReportsService {
     await this.settlement.syncAllFixed();
     const date = this.range(from, to);
     const invoices = await this.prisma.invoice.findMany({
-      where: { fake: false, ...(date ? { date } : {}) },
+      where: { fake: false, pending: false, ...(date ? { date } : {}) },
       select: {
         kind: true,
         items: { select: { qty: true, price: true, freight: true, tea: true, product: { select: { service: true } } } },
@@ -542,7 +542,7 @@ export class ReportsService {
     }
     // بنود الشحن في جدولها المنفصل — نفس معاملة الأصناف الخدمية القديمة.
     const charges = await this.prisma.invoiceCharge.findMany({
-      where: { invoice: { fake: false, ...(date ? { date } : {}) } },
+      where: { invoice: { fake: false, pending: false, ...(date ? { date } : {}) } },
       select: { qty: true, price: true, invoice: { select: { kind: true } } },
     });
     for (const c of charges) {
@@ -684,13 +684,13 @@ export class ReportsService {
     let invoices: { date: Date; items: { qty: number; price: number }[] }[] = [];
     if (type === 'product') {
       invoices = await this.prisma.invoice.findMany({
-        where: { kind: InvoiceKind.SALE, fake: false, ...(date ? { date } : {}), items: { some: { product: { uid: id } } } },
+        where: { kind: InvoiceKind.SALE, fake: false, pending: false, ...(date ? { date } : {}), items: { some: { product: { uid: id } } } },
         select: { date: true, items: { where: { product: { uid: id } }, select: { qty: true, price: true } } },
       });
     } else {
       const kind = type === 'supplier' ? InvoiceKind.PURCHASE : InvoiceKind.SALE;
       invoices = await this.prisma.invoice.findMany({
-        where: { kind, fake: false, party: { uid: id }, ...(date ? { date } : {}) },
+        where: { kind, fake: false, pending: false, party: { uid: id }, ...(date ? { date } : {}) },
         select: { date: true, items: { select: { qty: true, price: true } } },
       });
     }

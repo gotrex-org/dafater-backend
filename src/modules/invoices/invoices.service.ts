@@ -5,6 +5,34 @@ import { CreateInvoiceDto, UpdateInvoiceDto, CommissionDto } from './dto/invoice
 import { InvoicesRepository } from './invoices.repository';
 import { BalancesService } from '../balances/balances.service';
 
+/** نفس بيانات الفاتورة؟ — بنطبّع الفاضي والصفر والتاريخ عشان شكل الإرسال ما يفرقش. */
+function sameContent(a: UpdateInvoiceDto, b: UpdateInvoiceDto) {
+  const num = (v: number | undefined | null) => Number(v) || 0;
+  const str = (v: string | undefined | null) => (v ?? '').trim();
+  const day = (v: string) => new Date(v).toISOString().slice(0, 10);
+  const norm = (d: UpdateInvoiceDto) => JSON.stringify({
+    date: day(d.date),
+    partyId: d.partyId,
+    warehouseId: d.warehouseId,
+    paid: num(d.paid),
+    discount: num(d.discount),
+    // الخزنة بتفرق بس لو فيه مبلغ مدفوع
+    treasuryId: num(d.paid) > 0 ? str(d.treasuryId) : '',
+    note: str(d.note),
+    items: d.items.map((it) => ({
+      p: it.productId, q: num(it.qty), pr: num(it.price),
+      f: num(it.freight), ft: num(it.freight) > 0 ? str(it.freightTreasuryId) : '', fn: num(it.freight) > 0 ? str(it.freightNote) : '',
+      t: num(it.tea), tt: num(it.tea) > 0 ? str(it.teaTreasuryId) : '', tn: num(it.tea) > 0 ? str(it.teaNote) : '',
+      cq: num(it.commissionQty), cp: num(it.commissionPrice),
+      cpp: num(it.commissionQty) * num(it.commissionPrice) > 0 ? str(it.commissionPartyId) : '',
+    })),
+    charges: (d.charges ?? []).map((c) => ({
+      c: c.chargeTypeId, q: c.qty ?? 1, pr: num(c.price), n: str(c.note), m: str(c.manifestId),
+    })),
+  });
+  return norm(a) === norm(b);
+}
+
 @Injectable()
 export class InvoicesService {
   constructor(private repo: InvoicesRepository, private balances: BalancesService) {}
@@ -233,6 +261,63 @@ export class InvoicesService {
     const inv = await this.repo.update(id, dto, { itemsTotal, chargesTotal, paid, discount, createdById });
     await this.repo.syncLastPrices([...new Set([...before, ...(await this.repo.productIdsOf(id))])]);
     return inv;
+  }
+
+  /**
+   * ترحيل فاتورة بيع معلقة: نفس مسار التعديل بنفس بياناتها بالظبط، مع pending: false —
+   * فبيتفحص الرصيد الفعلي في مخزن الفاتورة، وبعدها بس تتسجّل حركاتها (حساب وخزنة ومخزون).
+   */
+  async post(uid: string, createdById?: number) {
+    const inv = await this.repo.findOne(uid);
+    if (!inv) throw new NotFoundException('Invoice not found');
+    if (!inv.pending) throw new ConflictException('هذه الفاتورة مرحّلة بالفعل');
+    return this.update(uid, { ...this.dtoFromInvoice(inv), pending: false }, createdById);
+  }
+
+  /**
+   * «حفظ وترحيل» من غير ما يتغيّر أي حاجة في الفاتورة المعلقة = ترحيل بس. الترحيل مش
+   * تعديل، فما بيستناش موافقة المالك (الموافقة للتعديل والحذف). لو فيه أي تغيير في
+   * البيانات بيرجع false، والتعديل بيروح للموافقة زي العادي.
+   */
+  async isPostOnly(uid: string, dto: UpdateInvoiceDto) {
+    if (dto.pending !== false || dto.fake) return false;
+    const inv = await this.repo.findOne(uid);
+    if (!inv || !inv.pending) return false;
+    return sameContent(this.dtoFromInvoice(inv), dto);
+  }
+
+  private dtoFromInvoice(inv: NonNullable<Awaited<ReturnType<InvoicesRepository['findOne']>>>): UpdateInvoiceDto {
+    return {
+      date: inv.date.toISOString(),
+      partyId: inv.party.uid,
+      warehouseId: inv.warehouse.uid,
+      items: inv.items.map((it) => ({
+        productId: it.product.uid,
+        qty: it.qty,
+        price: it.price,
+        freight: it.freight,
+        freightTreasuryId: it.freightTreasury?.uid,
+        freightNote: it.freightNote ?? undefined,
+        tea: it.tea,
+        teaTreasuryId: it.teaTreasury?.uid,
+        teaNote: it.teaNote ?? undefined,
+        commissionQty: it.commissionQty,
+        commissionPrice: it.commissionPrice,
+        commissionPartyId: it.commissionParty?.uid,
+      })),
+      charges: inv.charges.map((c) => ({
+        chargeTypeId: c.chargeType.uid,
+        qty: c.qty,
+        price: c.price,
+        note: c.note ?? undefined,
+        manifestId: c.manifest?.uid,
+      })),
+      paid: inv.paid,
+      discount: inv.discount,
+      fake: false,
+      treasuryId: inv.treasury?.uid,
+      note: inv.note ?? undefined,
+    };
   }
 
   // إجمالي الفاتورة = إجمالي الأصناف (تجارة) + إجمالي بنود الشحن (شحن).
