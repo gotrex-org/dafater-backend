@@ -3,8 +3,8 @@ import { InvoiceKind, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { paginate } from '../../common/pagination';
-import { CreateReturnDto } from './dto/returns.dto';
-import { assertCashCurrency } from '../../common/currency-guard';
+import { CreateReturnDto, UpdateReturnDto } from './dto/returns.dto';
+import { assertCashCurrency, assertCashTreasury } from '../../common/currency-guard';
 
 const RETURN_INCLUDE = {
   party: true,
@@ -49,56 +49,71 @@ export class ReturnsRepository {
     return this.prisma.return.delete({ where: { uid: id } });
   }
 
+  /**
+   * الطرف والمخزن والخزنة والأصناف والفاتورة الأصلية — مشتركة بين الإضافة والتعديل.
+   * المرتجع من فاتورة لا يزيد عن المتبقي فيها (المباع − ما رجع منها قبل كده)، وفي
+   * التعديل المرتجع نفسه مش محسوب من «اللي رجع قبل كده».
+   */
+  private async resolve(tx: Prisma.TransactionClient, dto: CreateReturnDto, excludeReturnId?: number) {
+    const refund = dto.refund && dto.refund > 0 ? dto.refund : 0;
+    if (!dto.items.length) throw new BadRequestException('أضف صنفاً واحداً على الأقل');
+    const [party, warehouse, treasury] = await Promise.all([
+      tx.party.findUniqueOrThrow({ where: { uid: dto.partyId }, select: { id: true, currency: true } }),
+      tx.warehouse.findUniqueOrThrow({ where: { uid: dto.warehouseId }, select: { id: true } }),
+      dto.treasuryId
+        ? tx.treasuryAccount.findUniqueOrThrow({ where: { uid: dto.treasuryId }, select: { id: true, currency: true } })
+        : Promise.resolve(null),
+    ]);
+    assertCashTreasury(refund, treasury, 'حددت مبلغ استرداد. اختر الخزنة');
+    if (refund > 0 && treasury) assertCashCurrency(party.currency, treasury.currency);
+
+    const products = await tx.product.findMany({
+      where: { uid: { in: dto.items.map((it) => it.productId) } },
+      select: { id: true, uid: true, name: true },
+    });
+    const productIdByUid = new Map(products.map((p) => [p.uid, p.id]));
+    const nameById = new Map(products.map((p) => [p.id, p.name]));
+    if (dto.items.some((it) => !productIdByUid.has(it.productId))) throw new BadRequestException('صنف غير موجود في المرتجع');
+
+    let invoiceId: number | null = null;
+    if (dto.invoiceId) {
+      const invoice = await tx.invoice.findUniqueOrThrow({
+        where: { uid: dto.invoiceId },
+        include: { items: true },
+      });
+      if (invoice.pending) throw new BadRequestException('لا يمكن عمل مرتجع من فاتورة معلقة. رحّل الفاتورة أولاً');
+      if (invoice.partyId !== party.id) throw new BadRequestException(`الفاتورة رقم ${invoice.no} ليست لنفس الطرف`);
+      invoiceId = invoice.id;
+      const soldByProduct = new Map<number, number>();
+      for (const it of invoice.items) soldByProduct.set(it.productId, (soldByProduct.get(it.productId) || 0) + it.qty);
+      const prevReturns = await tx.returnItem.findMany({
+        where: { return: { invoiceId: invoice.id, ...(excludeReturnId ? { id: { not: excludeReturnId } } : {}) } },
+        select: { productId: true, qty: true },
+      });
+      const returnedByProduct = new Map<number, number>();
+      for (const r of prevReturns) returnedByProduct.set(r.productId, (returnedByProduct.get(r.productId) || 0) + r.qty);
+      const wanted = new Map<number, number>();
+      for (const it of dto.items) {
+        const pid = productIdByUid.get(it.productId)!;
+        wanted.set(pid, (wanted.get(pid) || 0) + it.qty);
+      }
+      for (const [pid, qty] of wanted) {
+        const left = (soldByProduct.get(pid) || 0) - (returnedByProduct.get(pid) || 0);
+        if (qty > left + 0.0001) {
+          throw new BadRequestException(`الكمية المرتجعة من ${nameById.get(pid) ?? 'الصنف'} أكبر من المتبقي في الفاتورة (المتبقي ${Math.max(0, left)})`);
+        }
+      }
+    }
+    return { party, warehouse, treasury, productIdByUid, invoiceId, refund };
+  }
+
   async create(dto: CreateReturnDto, createdById?: number) {
     const date = new Date(dto.date);
     const isSale = dto.kind === InvoiceKind.SALE;
     const total = dto.items.reduce((s, it) => s + it.qty * it.price, 0);
-    const refund = dto.refund && dto.refund > 0 ? dto.refund : 0;
 
     return this.prisma.$transaction(async (tx) => {
-      const [party, warehouse, treasury] = await Promise.all([
-        tx.party.findUniqueOrThrow({ where: { uid: dto.partyId }, select: { id: true, currency: true } }),
-        tx.warehouse.findUniqueOrThrow({ where: { uid: dto.warehouseId }, select: { id: true } }),
-        dto.treasuryId
-          ? tx.treasuryAccount.findUniqueOrThrow({ where: { uid: dto.treasuryId }, select: { id: true, currency: true } })
-          : Promise.resolve(null),
-      ]);
-      if (refund > 0 && treasury) assertCashCurrency(party.currency, treasury.currency);
-
-      const products = await tx.product.findMany({
-        where: { uid: { in: dto.items.map((it) => it.productId) } },
-        select: { id: true, uid: true },
-      });
-      const productIdByUid = new Map(products.map((p) => [p.uid, p.id]));
-
-      // Resolve + validate the linked invoice: can't return more than was sold/bought
-      // (minus what was already returned against it).
-      let invoiceId: number | null = null;
-      if (dto.invoiceId) {
-        const invoice = await tx.invoice.findUniqueOrThrow({
-          where: { uid: dto.invoiceId },
-          include: { items: true },
-        });
-        if (invoice.pending) throw new BadRequestException('لا يمكن عمل مرتجع من فاتورة معلقة. رحّل الفاتورة أولاً');
-        invoiceId = invoice.id;
-        const soldByProduct = new Map<number, number>();
-        for (const it of invoice.items) soldByProduct.set(it.productId, (soldByProduct.get(it.productId) || 0) + it.qty);
-        const prevReturns = await tx.returnItem.findMany({
-          where: { return: { invoiceId: invoice.id } },
-          select: { productId: true, qty: true },
-        });
-        const returnedByProduct = new Map<number, number>();
-        for (const r of prevReturns) returnedByProduct.set(r.productId, (returnedByProduct.get(r.productId) || 0) + r.qty);
-        for (const it of dto.items) {
-          const pid = productIdByUid.get(it.productId)!;
-          const sold = soldByProduct.get(pid) || 0;
-          const already = returnedByProduct.get(pid) || 0;
-          if (it.qty > sold - already + 0.0001) {
-            throw new BadRequestException(`الكمية المرتجعة أكبر من المتبقي في الفاتورة (المتبقي ${Math.max(0, sold - already)})`);
-          }
-        }
-      }
-
+      const { party, warehouse, treasury, productIdByUid, invoiceId, refund } = await this.resolve(tx, dto);
       const no = dto.no?.trim() || (await this.nextNo(tx, party.id));
 
       const ret = await tx.return.create({
@@ -126,6 +141,54 @@ export class ReturnsRepository {
       if (txns.length) await tx.transaction.createMany({ data: txns });
 
       return tx.return.findUnique({ where: { id: ret.id }, include: RETURN_INCLUDE });
+    });
+  }
+
+  /**
+   * تعديل مرتجع: الأصناف وحركاته (على الطرف والخزنة) بتتبني من جديد بالبيانات الجديدة،
+   * فالرصيد والمخزون وكشف الحساب بيتحسبوا على الجديد. نوع المرتجع (بيع/شراء) ثابت.
+   */
+  async update(uid: string, dto: UpdateReturnDto) {
+    return this.prisma.$transaction(async (tx) => {
+      const cur = await tx.return.findUniqueOrThrow({
+        where: { uid },
+        select: { id: true, kind: true, no: true, transactions: { select: { createdById: true }, take: 1, orderBy: { id: 'asc' } } },
+      });
+      const full: CreateReturnDto = { ...dto, kind: cur.kind };
+      const { party, warehouse, treasury, productIdByUid, invoiceId, refund } = await this.resolve(tx, full, cur.id);
+      const date = new Date(dto.date);
+      const no = dto.no?.trim() || cur.no;
+      const total = dto.items.reduce((s, it) => s + it.qty * it.price, 0);
+
+      await tx.returnItem.deleteMany({ where: { returnId: cur.id } });
+      await tx.transaction.deleteMany({ where: { returnId: cur.id } });
+      await tx.return.update({
+        where: { id: cur.id },
+        data: {
+          no,
+          date,
+          partyId: party.id,
+          warehouseId: warehouse.id,
+          invoiceId,
+          refund,
+          treasuryId: refund > 0 ? treasury?.id ?? null : null,
+          note: dto.note?.trim() || null,
+          items: {
+            create: dto.items.map((it) => ({
+              productId: productIdByUid.get(it.productId)!,
+              qty: it.qty,
+              price: it.price,
+            })),
+          },
+        },
+      });
+      const createdById = cur.transactions[0]?.createdById ?? undefined;
+      const txns = this.buildTxns(cur.id, {
+        partyId: party.id, treasuryId: treasury?.id ?? null, date, no, total, refund,
+        isSale: cur.kind === InvoiceKind.SALE, createdById,
+      });
+      if (txns.length) await tx.transaction.createMany({ data: txns });
+      return tx.return.findUnique({ where: { id: cur.id }, include: RETURN_INCLUDE });
     });
   }
 

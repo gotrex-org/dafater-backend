@@ -28,3 +28,19 @@ export class CreateReturnDto {
   @IsOptional() @IsString() treasuryId?: string;
   @IsOptional() @IsString() note?: string;
 }
+
+// التعديل بنفس بيانات الإضافة ما عدا النوع (بيع/شراء) — ثابت من المرتجع نفسه.
+export class UpdateReturnDto {
+  @IsOptional() @IsString() no?: string;
+  @IsDateString() date: string;
+  @IsString() partyId: string;
+  @IsString() warehouseId: string;
+  @IsOptional() @IsString() invoiceId?: string;
+
+  @IsArray() @ValidateNested({ each: true }) @Type(() => ReturnItemDto)
+  items: ReturnItemDto[];
+
+  @IsOptional() @IsNumber() refund?: number;
+  @IsOptional() @IsString() treasuryId?: string;
+  @IsOptional() @IsString() note?: string;
+}

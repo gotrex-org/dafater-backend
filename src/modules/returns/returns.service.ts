@@ -2,7 +2,7 @@ import { ConflictException, Injectable, NotFoundException } from '@nestjs/common
 import { InvoiceKind } from '@prisma/client';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { PrismaService } from '../../prisma/prisma.service';
-import { CreateReturnDto } from './dto/returns.dto';
+import { CreateReturnDto, UpdateReturnDto } from './dto/returns.dto';
 import { ReturnsRepository } from './returns.repository';
 
 @Injectable()
@@ -20,6 +20,12 @@ export class ReturnsService {
   create(dto: CreateReturnDto, createdById?: number) { return this.repo.create(dto, createdById); }
 
   peekNextNo(partyUid: string) { return this.repo.peekNextNo(partyUid); }
+
+  async update(id: string, dto: UpdateReturnDto) {
+    const ret = await this.repo.findByUid(id);
+    if (!ret) throw new NotFoundException('المرتجع غير موجود');
+    return this.repo.update(id, dto);
+  }
 
   async remove(id: string, cascade: boolean) {
     const ret = await this.repo.findByUid(id);

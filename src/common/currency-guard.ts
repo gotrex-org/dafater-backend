@@ -15,3 +15,19 @@ export function assertCashCurrency(partyCurrency: Cur, treasuryCurrency: Cur, ha
     throw new BadRequestException('لا يمكن تسجيل مبلغ بالجنيه في خزنة بالدولار بدون سعر الدولار');
   }
 }
+
+// أي نقدية تخرج من خزنة أو تدخلها لازم يكون لها خزنة محددة، وإلا المبلغ يتسجل من غير ما يتحرك في أي خزنة.
+export function assertCashTreasury(amount: number | null | undefined, treasury: unknown, message = 'حددت مبلغاً نقدياً. اختر الخزنة التي يخرج منها المبلغ أو يدخل إليها') {
+  if ((amount || 0) > 0 && !treasury) throw new BadRequestException(message);
+}
+
+// ناولون وشاي البنود بيتدفعوا من خزنة البند، أو من خزنة الفاتورة لو البند من غير خزنة.
+export function assertLineCashTreasury(
+  items: { freight: number; tea: number; freightTreasuryId: number | null; teaTreasuryId: number | null }[],
+  docTreasury: unknown,
+) {
+  items.forEach((it, i) => {
+    assertCashTreasury(it.freight, it.freightTreasuryId ?? docTreasury, `الصنف رقم ${i + 1}: حددت ناولوناً. اختر الخزنة التي يخرج منها الناولون`);
+    assertCashTreasury(it.tea, it.teaTreasuryId ?? docTreasury, `الصنف رقم ${i + 1}: حددت شاياً. اختر الخزنة التي يخرج منها الشاي`);
+  });
+}

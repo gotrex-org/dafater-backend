@@ -1,9 +1,10 @@
-import { Body, Controller, Delete, Get, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { PrimaryGuard } from '../../auth/guards/primary.guard';
 import { InvoiceKind } from '@prisma/client';
 import { Permissions } from '../../common/decorators/permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { CreateReturnDto } from './dto/returns.dto';
+import { CreateReturnDto, UpdateReturnDto } from './dto/returns.dto';
 import { ReturnsService } from './returns.service';
 
 // Returns live under the invoices permission — they're a section within الفواتير.
@@ -30,6 +31,13 @@ export class ReturnsController {
   @Post()
   create(@Body() dto: CreateReturnDto, @CurrentUser() user: any) {
     return this.service.create(dto, user?.intId);
+  }
+
+  // تعديل المرتجع للمالك فقط — نفس قاعدة تعديل الفاتورة المباشر.
+  @Patch(':id')
+  @UseGuards(PrimaryGuard)
+  update(@Param('id') id: string, @Body() dto: UpdateReturnDto) {
+    return this.service.update(id, dto);
   }
 
   @Delete(':id')
