@@ -238,14 +238,16 @@ export class TransactionsService {
         }
 
         if (target === 'goods') {
+          // التوزيع يُكتب مع الحركة في نفس الأمر، فلا توجد حركة بدون توزيع.
+          // صرف يرفع صافي التكلفة، وتوريد/استرداد يقلّلها (إشارة cashOut − cashIn).
+          const { shares, summary: spread } = await this.goodsCostShares(dto);
           const tx = await this.repo.create({
             ...eb, date, type: 'مصروف بضاعة',
             warehouse: dto.warehouseId ? { connect: { uid: dto.warehouseId } } : undefined,
             treasury: { connect: { uid: dto.treasuryId } },
             ...treasuryLeg, note: dto.note,
+            goodsCostShares: { create: shares },
           });
-          // صرف يرفع صافي التكلفة (+)، توريد/استرداد يقلّلها (−).
-          const spread = await this.distributeGoodsCost(dto, amt, isOut ? 1 : -1).catch(() => '');
           this.logTxn(user, 'CREATE', tx.uid,
             `${dirWord} مصروف بضاعة ${amt} ج${spread ? ` (${spread})` : ''} من خزينة ${tx.treasury?.name ?? ''}`);
           return tx;
@@ -418,42 +420,44 @@ export class TransactionsService {
     return this.repo.remove(id);
   }
 
-  // صرف نقدية على بضاعة — يوزّع المبلغ على بنود شراء الأصناف المختارة عن طريق زيادة
-  // "الناولون" (freight) بتاعها، وده بيرفع صافي سعر التكلفة (unitCost) للأصناف دي.
-  // بيرجّع وصف مختصر للتوزيع (للـ audit). لا يؤثر على رصيد الطرف ولا إجمالي الفاتورة.
-  private async distributeGoodsCost(dto: PostEntryDto, amt: number, sign: number): Promise<string> {
+  // صرف نقدية على بضاعة — نصيب كل (فاتورة شراء، صنف) من المبلغ في GoodsCostShare، ويدخل
+  // تكلفة الصنف في balances.purchaseCosts. كان يُضاف على ناولون البند، فتعديل الفاتورة
+  // بعدها كان يُخرج المبلغ من الخزنة مرة ثانية كناولون داخلي.
+  // بدون أصناف = سطر واحد غير موزّع (invoiceId فارغ) يُحسب مصروفاً في الأرباح والخسائر.
+  private async goodsCostShares(dto: PostEntryDto) {
     const mode = dto.goodsMode;
-    const targets: { itemId: number; weight: number }[] = [];
+    const targets: { invoiceId: number; productId: number; weight: number }[] = [];
     let summary = '';
 
     if (mode === 'invoices' && dto.invoiceIds?.length) {
       const items = await this.prisma.invoiceItem.findMany({
-        where: { invoice: { uid: { in: dto.invoiceIds }, kind: 'PURCHASE', fake: false, pending: false } },
-        select: { id: true, qty: true },
+        where: { invoice: { uid: { in: dto.invoiceIds }, kind: 'PURCHASE', fake: false, pending: false }, product: { service: false } },
+        select: { qty: true, invoiceId: true, productId: true },
       });
-      for (const it of items) targets.push({ itemId: it.id, weight: it.qty > 0 ? it.qty : 1 });
+      for (const it of items) targets.push({ invoiceId: it.invoiceId, productId: it.productId, weight: it.qty > 0 ? it.qty : 1 });
       summary = `موزّع على ${dto.invoiceIds.length} فاتورة`;
     } else if ((mode === 'products' || mode === 'count') && dto.goodsItems?.length) {
       for (const gi of dto.goodsItems) {
         if (!gi?.productId) continue;
-        // آخر بند شراء للصنف، لأن التكلفة (unitCost) بتتحسب من آخر فاتورة شراء.
+        // آخر فاتورة شراء للصنف.
         const item = await this.prisma.invoiceItem.findFirst({
           where: { product: { uid: gi.productId }, invoice: { kind: 'PURCHASE', fake: false, pending: false } },
           orderBy: [{ invoice: { date: 'desc' } }, { id: 'desc' }],
-          select: { id: true },
+          select: { invoiceId: true, productId: true },
         });
-        if (item) targets.push({ itemId: item.id, weight: mode === 'count' ? (gi.count && gi.count > 0 ? gi.count : 1) : 1 });
+        if (item) targets.push({ ...item, weight: mode === 'count' ? (gi.count && gi.count > 0 ? gi.count : 1) : 1 });
       }
       summary = `موزّع على ${targets.length} صنف`;
     }
 
     const totalWeight = targets.reduce((s, t) => s + t.weight, 0);
-    if (totalWeight <= 0) return summary;
-    for (const t of targets) {
-      const share = amt * (t.weight / totalWeight) * sign;
-      await this.prisma.invoiceItem.update({ where: { id: t.itemId }, data: { freight: { increment: share } } });
-    }
-    return summary;
+    if (totalWeight <= 0) return { shares: [{ fraction: 1 }], summary: 'بدون توزيع على أصناف' };
+    const shares = targets.map((t) => ({
+      invoice: { connect: { id: t.invoiceId } },
+      product: { connect: { id: t.productId } },
+      fraction: t.weight / totalWeight,
+    }));
+    return { shares, summary };
   }
 
   // يرجّع true لو الطرف والخزنة بنفس العملة.

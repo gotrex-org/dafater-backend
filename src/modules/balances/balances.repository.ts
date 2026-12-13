@@ -142,7 +142,18 @@ export class BalancesRepository {
       g.extras += (it.freight || 0) + (it.tea || 0) + (it.commission || 0);
       byInvoice.set(it.invoice.id, g);
     }
-    const [dues, linked] = await Promise.all([
+    // خصم فاتورة الشراء يُخصم من الأصناف أولاً (نفس ترحيلها)، فينزل من تكلفة الصنف بنسبته.
+    const invs = await this.prisma.invoice.findMany({
+      where: { id: { in: [...byInvoice.keys()] } },
+      select: { id: true, discount: true, items: { select: { qty: true, price: true, product: { select: { service: true } } } } },
+    });
+    const discFactor = new Map<number, number>();
+    for (const inv of invs) {
+      const goodsTotal = inv.items.filter((it) => !it.product.service).reduce((s, it) => s + it.qty * it.price, 0);
+      const disc = Math.min(inv.discount || 0, goodsTotal);
+      discFactor.set(inv.id, goodsTotal > 0 && disc > 0 ? 1 - disc / goodsTotal : 1);
+    }
+    const [dues, linked, goodsShares] = await Promise.all([
       this.prisma.transaction.findMany({
         where: { type: 'مستحق تصفية', partnerItem: { is: { productId, invoiceId: { in: [...byInvoice.keys()] } } } },
         select: { credit: true, debit: true, partnerItem: { select: { invoiceId: true } } },
@@ -151,11 +162,17 @@ export class BalancesRepository {
         where: { freightProductId: productId, freightInvoiceId: { in: [...byInvoice.keys()] } },
         select: { cashOut: true, cashIn: true, freightInvoiceId: true },
       }),
+      // نصيب الصنف من «مصروف بضاعة» على هذه الفواتير.
+      this.prisma.goodsCostShare.findMany({
+        where: { productId, invoiceId: { in: [...byInvoice.keys()] } },
+        select: { fraction: true, invoiceId: true, transaction: { select: { cashOut: true, cashIn: true } } },
+      }),
     ]);
     const added = new Map<number, number>();
     const add = (id: number | null | undefined, v: number) => { if (id != null) added.set(id, (added.get(id) ?? 0) + v); };
     for (const t of dues) add(t.partnerItem?.invoiceId, (t.credit || 0) - (t.debit || 0));
     for (const t of linked) add(t.freightInvoiceId, (t.cashOut || 0) - (t.cashIn || 0));
+    for (const s of goodsShares) add(s.invoiceId, ((s.transaction.cashOut || 0) - (s.transaction.cashIn || 0)) * s.fraction);
 
     const out: { id: number; date: Date; unit: number }[] = [];
     for (const [id, g] of byInvoice) {
@@ -167,7 +184,7 @@ export class BalancesRepository {
         if (!f || f.usd <= 0 || f.pricedUsd <= 0) continue;
         rate = f.rate;
       }
-      out.push({ id, date: g.date, unit: (g.goods * rate + g.extras + (added.get(id) ?? 0)) / g.qty });
+      out.push({ id, date: g.date, unit: (g.goods * (discFactor.get(id) ?? 1) * rate + g.extras + (added.get(id) ?? 0)) / g.qty });
     }
     return out;
   }

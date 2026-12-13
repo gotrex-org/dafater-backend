@@ -322,6 +322,7 @@ model Product {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   freightTxs Transaction[] @relation("TxFreightProduct")
+  goodsCostShares GoodsCostShare[]
 }
 
 enum ExpenseGroup {
@@ -473,6 +474,9 @@ model Transaction {
 
   @@index([freightProductId])
 
+  // توزيع «مصروف بضاعة» على أصناف فواتير الشراء — منفصل عن ناولون البند.
+  goodsCostShares GoodsCostShare[]
+
   createdBy   User? @relation(fields: [createdById], references: [id], onDelete: SetNull)
   createdById Int?
 
@@ -578,6 +582,7 @@ model Invoice {
   // رقم فاتورة فريد لكل طرف — يمنع تكرار الرقم من تسابق nextNo (اقرأ max ثم +1).
   @@unique([partyId, no])
   freightTxs Transaction[] @relation("TxFreightInvoice")
+  goodsCostShares GoodsCostShare[]
 }
 
 model InvoiceItem {
@@ -1506,3 +1511,21 @@ model InvoiceItemWeek {
   @@unique([invoiceId, productId])
   @@index([priceListId])
 }
+
+// نصيب صنف من «مصروف بضاعة». المرجع (الفاتورة، الصنف) وليس سطر الفاتورة، لأن تعديل
+// الفاتورة يعيد بناء أسطرها. fraction = نصيبه من مبلغ الحركة، فتعديل المبلغ يصل تلقائياً.
+// invoiceId فارغ = جزء غير موزّع، يُحسب مصروفاً في الأرباح والخسائر.
+model GoodsCostShare {
+  id            Int         @id @default(autoincrement())
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  transactionId Int
+  invoice       Invoice?    @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  invoiceId     Int?
+  product       Product?    @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productId     Int?
+  fraction      Float
+
+  @@index([transactionId])
+  @@index([productId])
+}
+

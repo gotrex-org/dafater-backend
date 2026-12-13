@@ -5,6 +5,8 @@ import { BalancesService } from '../balances/balances.service';
 import { SettlementService } from '../settlement/settlement.service';
 import { LEDGER_TYPES } from '../settlement/settlement-ledger.repository';
 import { computeVehicleProfits, DEAL_FREIGHT_TX_TYPE, FREIGHT_TX_TYPE } from '../../common/vehicle-profit';
+import { agentRates } from '../../common/agent-rate';
+import { rateAtDate } from '../../common/usd-fifo';
 
 // حركات المصاريف اللي بتتوزّع على النشاطين في تقريري التجارة والشحن.
 const EXPENSE_TYPES = ['مصروف', 'مصروف مخزن'];
@@ -109,7 +111,60 @@ export class ReportsService {
         returnsCost += it.qty * unit;
       }
     }
-    return { sales, salesDiscount, cogs, purchases, salesCount, byProduct, salesReturns, returnsCost, pendingSales, pendingReturns, salesAwaitingPurchase };
+    // التكلفة بالمتوسط تتحرك مع الكمية فقط، فالحركات التالية تغيّر قيمة المخزون بدون بيع،
+    // وفرقها يدخل الأرباح والخسائر هنا:
+    // 1) عجز وزيادة المخزن (سجل التسويات) = الكمية × المتوسط يومها. التحويل بين المخزنين
+    //    سطران بنفس اليوم فيلغي بعضه.
+    const priceOf = new Map((await this.prisma.product.findMany({ select: { id: true, price: true } })).map((p) => [p.id, p.price]));
+    const unitAt = async (productId: number, d: Date) => {
+      const c = await costingOf(productId);
+      const u = c.costAt(d);
+      if (u != null) return u;
+      const manual = priceOf.get(productId) ?? 0;
+      return !c.hasPurchases && manual > 0 ? manual : null;
+    };
+    const adjustments = await this.prisma.adjustment.findMany({
+      where: { ...(date ? { date } : {}), product: { service: false } },
+      select: { productId: true, date: true, qty: true },
+    });
+    const adjNet = new Map<string, { productId: number; date: Date; qty: number }>();
+    for (const a of adjustments) {
+      const k = `${a.productId}|${a.date.getTime()}`;
+      const row = adjNet.get(k) ?? { productId: a.productId, date: a.date, qty: 0 };
+      row.qty += a.qty;
+      adjNet.set(k, row);
+    }
+    let stockAdjustments = 0, unpricedAdjustments = 0;
+    for (const a of adjNet.values()) {
+      if (Math.abs(a.qty) < 1e-9) continue;
+      const u = await unitAt(a.productId, a.date);
+      if (u == null) { unpricedAdjustments += 1; continue; }
+      stockAdjustments += a.qty * u;
+    }
+
+    // 2) مرتجع الشراء: البضاعة تخرج بالمتوسط، والمورد ينزل بسعر المرتجع. المورد الدولاري
+    //    بسعر الوكيل في تاريخ المرتجع (نفس تقييم شريحته في دورة الدولار).
+    const purchaseRets = await this.prisma.return.findMany({
+      where: { kind: InvoiceKind.PURCHASE, ...(date ? { date } : {}) },
+      select: { date: true, party: { select: { currency: true } }, items: { select: { qty: true, price: true, productId: true, product: { select: { service: true } } } } },
+    });
+    const rates = purchaseRets.some((r) => r.party.currency === 'USD') ? await agentRates(this.prisma as any) : [];
+    let purchaseReturnsDiff = 0;
+    for (const r of purchaseRets) {
+      const rate = r.party.currency === 'USD' ? rateAtDate(rates, r.date) : 1;
+      if (!rate) continue;
+      for (const it of r.items) {
+        if (it.product?.service) continue;
+        const u = await unitAt(it.productId, r.date);
+        if (u == null) continue;
+        purchaseReturnsDiff += it.qty * (it.price * rate - u);
+      }
+    }
+
+    return {
+      sales, salesDiscount, cogs, purchases, salesCount, byProduct, salesReturns, returnsCost, pendingSales, pendingReturns, salesAwaitingPurchase,
+      stockAdjustments, unpricedAdjustments, purchaseReturnsDiff,
+    };
   }
 
   /**
@@ -123,7 +178,7 @@ export class ReportsService {
     const date = this.range(from, to);
     const costing = await this.goodsCosting(from, to);
     let { sales, cogs, purchases, salesCount } = costing;
-    const { salesDiscount, byProduct, salesReturns, returnsCost, salesAwaitingPurchase } = costing;
+    const { salesDiscount, byProduct, salesReturns, returnsCost, salesAwaitingPurchase, stockAdjustments, unpricedAdjustments, purchaseReturnsDiff } = costing;
     // البيع الخارجي: أصنافه تجارة زي فاتورة البيع، وتكلفتها سعر الشراء من المورد (بالجنيه)
     // + الشاي والعمولة على البند. الناولون بيتحسب هنا لو العملية مش على عربية — لو على
     // عربية بيتخصم من ربح العربية في تقرير الشحن، فمايتحسبش مرتين.
@@ -234,6 +289,27 @@ export class ReportsService {
       const k = e.category?.name ?? 'بدون بند';
       expByCat.set(k, (expByCat.get(k) ?? 0) + amt);
     }
+    // «مصروف بضاعة» يدخل تكلفة الأصناف الموزّع عليها. الجزء غير الموزّع، أو الموزّع على
+    // صنف حُذف من فاتورته أو فاتورة حُذفت، يُحسب هنا مع مصاريف البضاعة حتى لا يضيع.
+    // الحركات القديمة (قبل GoodsCostShare) مبلغها داخل ناولون البند، فلا تُحسب هنا.
+    const goodsTxs = await this.prisma.transaction.findMany({
+      where: { type: 'مصروف بضاعة', goodsCostShares: { some: {} }, ...(date ? { date } : {}) },
+      select: { cashOut: true, cashIn: true, goodsCostShares: { select: { fraction: true, invoiceId: true, productId: true } } },
+    });
+    const shareKeys = goodsTxs.flatMap((t) => t.goodsCostShares).filter((s) => s.invoiceId != null && s.productId != null);
+    const pricedLines = shareKeys.length
+      ? await this.prisma.invoiceItem.findMany({
+        where: { qty: { gt: 0 }, price: { gt: 0 }, OR: shareKeys.map((s) => ({ invoiceId: s.invoiceId!, productId: s.productId! })) },
+        select: { invoiceId: true, productId: true },
+      })
+      : [];
+    const live = new Set(pricedLines.map((l) => `${l.invoiceId}|${l.productId}`));
+    for (const t of goodsTxs) {
+      const unallocated = t.goodsCostShares
+        .filter((s) => !live.has(`${s.invoiceId}|${s.productId}`))
+        .reduce((s, x) => s + x.fraction, 0);
+      goodsExpenses += ((t.cashOut || 0) - (t.cashIn || 0)) * unallocated;
+    }
 
     const warehouses = await this.prisma.warehouse.findMany({ select: { id: true, uid: true, name: true } });
     const inventory = await Promise.all(warehouses.map(async (w) => ({
@@ -249,7 +325,10 @@ export class ReportsService {
       saleFreight, commissions, discountsEarned, discountsGiven,
       expenses: tradeExpenses,
       expensesByCategory: [...expByCat.entries()].map(([name, total]) => ({ name, total })).sort((a, b) => b.total - a.total),
-      netProfit: grossProfit - saleFreight - commissions + discountsEarned - discountsGiven - tradeExpenses,
+      // عجز/زيادة المخزن وفرق مرتجع الشراء: موجب = مكسب، سالب = خسارة.
+      stockAdjustments, unpricedAdjustments, purchaseReturnsDiff,
+      netProfit: grossProfit - saleFreight - commissions + discountsEarned - discountsGiven - tradeExpenses
+        + stockAdjustments + purchaseReturnsDiff,
       purchases,
       dealsWithoutRate,
       salesAwaitingPurchase,
@@ -594,6 +673,18 @@ export class ReportsService {
       _sum: { credit: true, debit: true },
     });
     const partnerShares = (sharesAgg._sum.credit || 0) - (sharesAgg._sum.debit || 0);
+    // تسوية حساب (له/عليه بدون خزنة): «عليه» مكسب و«له» خسارة. الحساب بالدولار بسعر
+    // الوكيل في تاريخها.
+    const adjTxs = await this.prisma.transaction.findMany({
+      where: { type: 'تسوية', ...(date ? { date } : {}) },
+      select: { date: true, debit: true, credit: true, party: { select: { currency: true } } },
+    });
+    const adjRates = adjTxs.some((t) => t.party?.currency === 'USD') ? await agentRates(this.prisma as any) : [];
+    let accountAdjustments = 0;
+    for (const t of adjTxs) {
+      const rate = t.party?.currency === 'USD' ? rateAtDate(adjRates, t.date) ?? 0 : 1;
+      accountAdjustments += ((t.debit || 0) - (t.credit || 0)) * rate;
+    }
     return {
       trade: {
         netSales: trade.netSales,
@@ -602,6 +693,8 @@ export class ReportsService {
         sellingCosts: trade.saleFreight + trade.commissions,
         discounts: trade.discountsEarned - trade.discountsGiven,
         expenses: trade.expenses,
+        stockAdjustments: trade.stockAdjustments,
+        purchaseReturnsDiff: trade.purchaseReturnsDiff,
         profit: trade.netProfit,
       },
       shipping: {
@@ -612,7 +705,9 @@ export class ReportsService {
       },
       settlement,
       partnerShares,
-      netProfit: trade.netProfit + ship.profit - settlement - partnerShares,
+      accountAdjustments,
+      netProfit: trade.netProfit + ship.profit - settlement - partnerShares + accountAdjustments,
+      unpricedAdjustments: trade.unpricedAdjustments,
       salesAwaitingPurchase: ((trade as any).salesAwaitingPurchase as number | undefined) ?? 0,
       dealsWithoutRate: trade.dealsWithoutRate,
     };
