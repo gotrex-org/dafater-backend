@@ -4,7 +4,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { paginate } from '../../common/pagination';
 import { INVOICE_CHARGES_TX_TYPE } from '../../common/activity';
-import { assertCashCurrency } from '../../common/currency-guard';
+import { assertCashCurrency, assertCashTreasury, assertLineCashTreasury } from '../../common/currency-guard';
 import { CreateDealDto, DealCommissionDto } from './dto/deals.dto';
 
 const DEAL_INCLUDE = {
@@ -45,6 +45,8 @@ export class DealsRepository {
       const { create: itemsCreate, resolved: resolvedItems } = await this.buildDealItems(tx, dto.items);
       const { create: chargesCreate, names: chargeNames } = await this.buildCharges(tx, dto.charges);
       const { date, paidIn, paidOut, nawlon, sellTotal, buyTotal, chargesTotal, exchangeRate } = this.amounts(dto);
+      assertCashTreasury(paidIn + paidOut, treasury);
+      assertLineCashTreasury(resolvedItems, treasury);
       if (treasury && paidIn > 0) assertCashCurrency(client.currency, treasury.currency);
       if (treasury && paidOut > 0) assertCashCurrency(supplier.currency, treasury.currency);
 
@@ -82,6 +84,9 @@ export class DealsRepository {
       const { date, paidIn, paidOut, nawlon, sellTotal, buyTotal, chargesTotal, exchangeRate } = this.amounts(dto);
       // مبلغ قديم لم يتغيّر يبقى كما هو، حتى يمكن تعديل باقي العملية.
       const sameTreasury = existing.treasuryId === (treasury?.id ?? null);
+      const samePaid = sameTreasury && existing.paidIn === paidIn && existing.paidOut === paidOut;
+      if (!samePaid) assertCashTreasury(paidIn + paidOut, treasury);
+      assertLineCashTreasury(resolvedItems, treasury);
       if (treasury && paidIn > 0 && !(sameTreasury && existing.paidIn === paidIn && existing.clientId === client.id)) assertCashCurrency(client.currency, treasury.currency);
       if (treasury && paidOut > 0 && !(sameTreasury && existing.paidOut === paidOut && existing.supplierId === supplier.id)) assertCashCurrency(supplier.currency, treasury.currency);
 

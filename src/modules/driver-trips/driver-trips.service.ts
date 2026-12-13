@@ -50,6 +50,9 @@ export class DriverTripsService {
       if (p) { partyId = p.id; if (!resolvedClientName) resolvedClientName = p.name; }
     }
     if (!resolvedClientName) throw new BadRequestException('يجب تحديد العميل');
+    // الدفعة المقدمة والشاي نقدية بتخرج من خزنة — بنتحقق قبل إنشاء الرحلة عشان ما تتعملش نصها.
+    if ((dto.initialPaid || 0) > 0 && !dto.initialPaidTreasuryId) throw new BadRequestException('اختر الخزنة التي تخرج منها الدفعة المقدمة');
+    if ((dto.teaMoney || 0) > 0 && !dto.teaTreasuryId) throw new BadRequestException('اختر الخزنة التي يخرج منها شاي السائق');
 
     const trip = await this.repo.createTrip({
       manifestId,
@@ -327,6 +330,7 @@ export class DriverTripsService {
     if (dto.treasuryId) {
       treasury = await this.repo.findTreasuryByUid(dto.treasuryId) as any;
     }
+    if (!treasury) throw new BadRequestException('اختر الخزنة التي يخرج منها المبلغ');
 
     const txType = paymentType === 'delay' ? 'driverDelay' : paymentType === 'weightDiff' ? 'driverWeightDiff' : paymentType === 'advance' ? 'driverAdvance' : 'driverFreight';
     const txNote = dto.note?.trim() || (paymentType === 'delay' ? `دفع عطلة (${trip.driverName})` : paymentType === 'weightDiff' ? `دفع فرق وزن (${trip.driverName})` : paymentType === 'advance' ? `سلفة (${trip.driverName})` : `دفع ناولون (${trip.driverName})`);

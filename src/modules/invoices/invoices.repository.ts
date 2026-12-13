@@ -4,7 +4,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { paginate } from '../../common/pagination';
 import { INVOICE_CHARGES_TX_TYPE } from '../../common/activity';
-import { assertCashCurrency } from '../../common/currency-guard';
+import { assertCashCurrency, assertCashTreasury, assertLineCashTreasury } from '../../common/currency-guard';
 import { CreateInvoiceDto, UpdateInvoiceDto, CommissionDto } from './dto/invoices.dto';
 import { assertSaleStock } from '../../common/stock';
 
@@ -76,6 +76,10 @@ export class InvoicesRepository {
       }
       const { create: itemsCreate, resolved: resolvedItems } = await this.buildItems(tx, dto.items);
       const { create: chargesCreate, names: chargeNames } = await this.buildCharges(tx, dto.charges);
+      if (effective) {
+        assertCashTreasury(paid, treasury);
+        assertLineCashTreasury(resolvedItems, treasury);
+      }
       if (effective && paid > 0 && treasury) assertCashCurrency(party.currency, treasury.currency);
       const no = dto.no?.trim() || (await this.nextNo(tx, party.id));
 
@@ -166,6 +170,10 @@ export class InvoicesRepository {
 
       // مدفوع قديم لم يتغيّر يبقى كما هو، حتى يمكن تعديل باقي الفاتورة.
       const samePaid = existing.paid === paid && existing.treasuryId === (treasury?.id ?? null) && existing.partyId === party.id;
+      if (effective) {
+        if (!samePaid) assertCashTreasury(paid, treasury);
+        assertLineCashTreasury(resolvedItems, treasury);
+      }
       if (effective && paid > 0 && treasury && !samePaid) assertCashCurrency(party.currency, treasury.currency);
 
       // الفاتورة لا تحمل سعراً خاصاً بها: السعر يأتي من الوكيل (دورة الدولار).

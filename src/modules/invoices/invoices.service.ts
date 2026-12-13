@@ -230,7 +230,7 @@ export class InvoicesService {
     const missingFreight = dto.items.some((it) => (it.freight ?? 0) > 0 && !it.freightTreasuryId && !dto.treasuryId);
     const missingTea = dto.items.some((it) => (it.tea ?? 0) > 0 && !it.teaTreasuryId && !dto.treasuryId);
     if (missingFreight || missingTea) {
-      throw new BadRequestException('اختر الخزنة اللي هيتخصم منها الناولون / الشاي');
+      throw new BadRequestException('حددت ناولوناً أو شاياً. اختر الخزنة التي يخرج منها المبلغ');
     }
   }
 
