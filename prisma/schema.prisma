@@ -139,6 +139,8 @@ model User {
   partnerPaymentsAdded  PartnerPayment[]         @relation("PartnerPaymentCreatedBy")
   partnerPostingsAdded  PartnerPosting[]         @relation("PartnerPostingCreatedBy")
   invoiceEditRequests   InvoiceEditRequest[]
+  deleteRequests        DeleteRequest[]
+  sessions              Session[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -1529,3 +1531,33 @@ model GoodsCostShare {
   @@index([productId])
 }
 
+// حذف من مستخدم غير المالك: الحذف لا يتنفذ، ويُحفظ هنا مسار الطلب كما هو (DELETE /api/...
+// مع cascade/archive) لحد ما المالك يوافق (يتنفذ بنفس المسار) أو يرفض (يتمسح الطلب).
+model DeleteRequest {
+  id      Int    @id @default(autoincrement())
+  uid     String @unique @default(cuid())
+  // المسار بدون /api ومعه الـ query — طلب واحد معلّق لكل مسار
+  path    String @unique
+  entity  String
+  summary String?
+
+  requestedBy   User? @relation(fields: [requestedById], references: [id], onDelete: SetNull)
+  requestedById Int?
+
+  createdAt DateTime @default(now())
+}
+
+// جلسة دخول — السيرفر هو اللي بيحدد هي شغالة ولا لأ، مش البراوزر: بتنتهي بعد 30 دقيقة
+// من غير أي طلب (لابتوب نايم، براوزر مقفول)، أو 12 ساعة من الدخول مهما كان، أو بالخروج.
+// التوكن فيه sid، وأي طلب بجلسة منتهية بيرجع 401. شوف auth/session.ts.
+model Session {
+  id         String    @id @default(cuid())
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId     Int
+  createdAt  DateTime  @default(now())
+  lastSeenAt DateTime  @default(now())
+  revokedAt  DateTime?
+  userAgent  String?
+
+  @@index([userId])
+}

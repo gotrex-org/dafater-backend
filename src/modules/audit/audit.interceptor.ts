@@ -2,6 +2,7 @@ import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nes
 import { Observable } from 'rxjs';
 import { tap } from 'rxjs/operators';
 import { PrismaService } from '../../prisma/prisma.service';
+import { backdateNote } from '../../common/local-day';
 
 const ACTION: Record<string, string> = { POST: 'CREATE', PATCH: 'UPDATE', PUT: 'UPDATE', DELETE: 'DELETE' };
 const SKIP = new Set(['auth', 'audit']);
@@ -468,6 +469,17 @@ function describeTxnDelete(snapshot: any): string | null {
   return `${first.type} ${amt}${who}${where}`;
 }
 
+// وصف ما سيُحذف — لطلبات الحذف بانتظار موافقة المالك. parts = مقاطع المسار بعد /api.
+export async function describeDeleteTarget(prisma: PrismaService, parts: string[]): Promise<string | null> {
+  const entity = parts[0];
+  const pathUid = parts[1] && UID_RE.test(parts[1]) ? parts[1] : ([...parts].reverse().find((s) => UID_RE.test(s)) ?? null);
+  if (!entity || !pathUid || !DELETE_FETCH[entity]) return null;
+  const snap = await DELETE_FETCH[entity](prisma, pathUid, ['api', ...parts]).catch(() => null);
+  if (!snap) return null;
+  const base = entity === 'transactions' ? describeTxnDelete(snap) : (buildSummary(entity, snap) ?? snap.no ?? snap.name ?? null);
+  return base != null ? String(base) + backdateNote((Array.isArray(snap) ? snap[0] : snap)?.date) : null;
+}
+
 @Injectable()
 export class AuditInterceptor implements NestInterceptor {
   constructor(private prisma: PrismaService) {}
@@ -514,6 +526,8 @@ export class AuditInterceptor implements NestInterceptor {
     return next.handle().pipe(
       tap((body) => {
         if (!req.user) return;
+        // حذف من غير المالك اتحفظ طلب بس — ما اتحذفش حاجة، فمفيش سجل حذف لسه.
+        if (body?.deleteRequested) return;
 
         // Fire-and-forget async write: CREATE/UPDATE re-fetch the record after the
         // handler ran, so the activity-log detail shows the full current state of the
@@ -534,9 +548,12 @@ export class AuditInterceptor implements NestInterceptor {
             fullSnapshot = await DELETE_FETCH[entity](this.prisma, entityUid, parts).catch(() => null);
           }
 
-          const summary = isDeleteTxn
+          const baseSummary = isDeleteTxn
             ? describeTxnDelete(snapshot)
             : (buildSummary(entity, fullSnapshot) ?? body?.no ?? body?.name ?? body?.summary ?? body?.clientName ?? body?.driverName ?? null);
+          // تاريخ المستند (فاتورة، حركة، تسوية…) لو مختلف عن يوم التسجيل.
+          const docDate = (Array.isArray(fullSnapshot) ? fullSnapshot[0] : fullSnapshot)?.date;
+          const summary = baseSummary != null ? String(baseSummary) + backdateNote(docDate) : null;
           // تعديل فاتورة من غير المالك بيرجع { pending: true } بس (الفاتورة ما اتغيّرتش لحد
           // الموافقة) — فالمقارنة بتبقى مع التعديل المطلوب نفسه، مش مع الرد.
           const isEditRequest = entity === 'invoices' && action === 'UPDATE' && body?.pending === true && body?.id == null;

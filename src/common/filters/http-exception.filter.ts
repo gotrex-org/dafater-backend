@@ -91,6 +91,21 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const lang = resolveLang(req);
     const map = MESSAGES[lang] ?? MESSAGES['ar'];
 
+    // تريجر الخزنة في قاعدة البيانات (migration treasury_no_negative) بيرفض أي حركة
+    // تخلّي رصيد خزنة بالسالب في أي يوم. Prisma بيرجّعها بأنواع أخطاء مختلفة حسب
+    // ما إذا كانت جوه $transaction أو لا، فبنقرا العلامة من نص الخطأ نفسه.
+    const short = String((exception as any)?.message ?? '').match(/TREASURY_SHORT\|([^|]*)\|([^|]*)\|([^|]*)\|(\w+)/);
+    if (short) {
+      const [, name, date, bal, currency] = short;
+      const amount = Number(bal).toLocaleString('en-US', { maximumFractionDigits: 2 });
+      const cur = currency === 'USD' ? '$' : 'ج.م';
+      res.status(HttpStatus.BAD_REQUEST).json({
+        statusCode: HttpStatus.BAD_REQUEST,
+        message: `رصيد الخزنة «${name}» لا يكفي. الرصيد يصبح ${amount} ${cur} في يوم ${date}`,
+      });
+      return;
+    }
+
     if (exception instanceof Prisma.PrismaClientKnownRequestError) {
       // A DELETE hitting P2003 can only mean one thing: other rows still reference this
       // record (onDelete: Restrict) — the opposite situation from "record not found", so
@@ -169,6 +184,12 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     const message = translate(map, rawMessage, statusCode);
 
-    res.status(statusCode).json({ statusCode, message });
+    // 409 الحذف بيحمل اختيارات الحذف (canCascade/canArchive/related) — الشاشة محتاجاها عشان تعرض السؤال.
+    const extra: Record<string, unknown> = {};
+    if (statusCode === HttpStatus.CONFLICT && exception instanceof HttpException) {
+      const b = exception.getResponse();
+      if (b && typeof b === 'object') for (const k of ['canCascade', 'canArchive', 'related']) if (k in b) extra[k] = (b as any)[k];
+    }
+    res.status(statusCode).json({ statusCode, message, ...extra });
   }
 }

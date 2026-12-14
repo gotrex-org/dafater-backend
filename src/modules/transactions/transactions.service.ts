@@ -6,6 +6,7 @@ import { TransactionsRepository } from './transactions.repository';
 import { assertCashCurrency } from '../../common/currency-guard';
 import { normalizeAr } from '../settlement/settlement-items.repository';
 import { requireAgentRate } from '../../common/agent-rate';
+import { backdateNote } from '../../common/local-day';
 
 @Injectable()
 export class TransactionsService {
@@ -564,19 +565,24 @@ export class TransactionsService {
     diff?: Record<string, { from: any; to: any }>,
   ) {
     if (!user?.name) return;
-    this.prisma.auditLog
-      .create({
+    void (async () => {
+      // تاريخ الحركة لو مختلف عن يوم التسجيل — «توريد … بتاريخ 2026-12-01».
+      const txn = entityUid
+        ? await this.prisma.transaction.findUnique({ where: { uid: entityUid }, select: { date: true } }).catch(() => null)
+        : null;
+      const note = backdateNote(txn?.date);
+      await this.prisma.auditLog.create({
         data: {
           userName: user.name,
           action,
           entity: 'transactions',
           entityUid,
-          summary,
+          summary: summary != null ? summary + note : note ? note.slice(3) : null,
           ...(diff && Object.keys(diff).length ? { diff } : {}),
           ...(action === 'UPDATE' && !user.admin ? { reviewStatus: 'PENDING' } : {}),
         },
-      })
-      .catch(() => undefined);
+      });
+    })().catch(() => undefined);
   }
 
   private diffTxn(before: any, after: any): Record<string, { from: any; to: any }> {

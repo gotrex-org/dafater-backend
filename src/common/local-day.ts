@@ -49,3 +49,21 @@ export function localDayRange(from?: string, to?: string, tz = APP_TZ) {
   const lt = to && DAY_RE.test(to) ? localDayEnd(to, tz) : undefined;
   return gte || lt ? { gte, lt } : undefined;
 }
+
+/** "YYYY-MM-DD" of an instant on the app calendar (Cairo). */
+export function localDayOf(at: Date, tz = APP_TZ): string {
+  return new Date(at.getTime() + tzOffsetMs(at, tz)).toISOString().slice(0, 10);
+}
+
+/**
+ * سجل النشاط: تاريخ المستند لو مختلف عن يوم التسجيل — حركة نقدية أو فاتورة اتسجلت
+ * بتاريخ قديم (أو مقدّم) كانت بتبان كأنها النهارده. الأعمدة دي محفوظة UTC midnight،
+ * فاليوم بتاعها هو أول 10 حروف من ISO.
+ */
+export function backdateNote(date: Date | string | null | undefined, now = new Date()): string {
+  if (!date) return '';
+  const d = new Date(date);
+  if (isNaN(d.getTime())) return '';
+  const day = d.toISOString().slice(0, 10);
+  return day === localDayOf(now) ? '' : ` — بتاريخ ${day}`;
+}

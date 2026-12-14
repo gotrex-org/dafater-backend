@@ -26,6 +26,7 @@ import { OrdersModule } from './modules/orders/orders.module';
 import { AppConfigModule } from './modules/config/config.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { AuditModule } from './modules/audit/audit.module';
+import { DeleteRequestsModule } from './modules/delete-requests/delete-requests.module';
 import { ForexModule } from './modules/forex/forex.module';
 import { LoansModule } from './modules/loans/loans.module';
 import { DriverTripsModule } from './modules/driver-trips/driver-trips.module';
@@ -73,6 +74,7 @@ import { ChargeTypesModule } from './modules/charge-types/charge-types.module';
     AppConfigModule,
     DashboardModule,
     AuditModule,
+    DeleteRequestsModule,
     ForexModule,
     LoansModule,
     DriverTripsModule,
