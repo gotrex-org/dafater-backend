@@ -41,6 +41,7 @@ async function settlementSnapshot(p: PrismaService, uid: string, parts: string[]
       shareBasis: row.shareBasis,
       capital: row.capital,
       cartonExpense: row.cartonExpense,
+      shippingPercent: row.shippingPercent,
       active: row.active,
       note: row.note,
       supplierNames: row.suppliers.map((s) => s.supplier.name),
@@ -425,7 +426,9 @@ function buildSummary(entity: string, snap: any): string | null {
     case 'settlement': {
       // اللقطة تختلف بحسب القسم: اسم، حركة رأس مال، مبلغ للوحدة، أو قائمة أسعار
       if (s.shareBasis) {
-        const how = s.shareBasis === 'FIXED' ? 'تصفية ثابتة' : `رأس مال ${fmtAmount(s.capital)}`;
+        const how = s.shareBasis === 'FIXED' ? 'تصفية ثابتة'
+          : s.shareBasis === 'SHIPPING' ? `تصفية شحن ${s.shippingPercent ?? 0}%`
+          : `رأس مال ${fmtAmount(s.capital)}`;
         return `تصفية: ${n(s.name)} — ${how}`;
       }
       // الدفعة والحركة كلتاهما {amount, partner} — الدفعة دائماً موجبة وبلا

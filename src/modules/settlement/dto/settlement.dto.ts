@@ -13,8 +13,10 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 export class PartnerUpsertDto {
   @IsOptional() @IsString() name?: string;
-  /** CAPITAL = برأس المال · FIXED = تصفية ثابتة (مبلغ للوحدة) */
-  @IsOptional() @IsIn(['CAPITAL', 'FIXED']) shareBasis?: 'CAPITAL' | 'FIXED';
+  /** CAPITAL = برأس المال · FIXED = تصفية ثابتة (مبلغ للوحدة) · SHIPPING = تصفية شحن */
+  @IsOptional() @IsIn(['CAPITAL', 'FIXED', 'SHIPPING']) shareBasis?: 'CAPITAL' | 'FIXED' | 'SHIPPING';
+  /** تصفية شحن: نسبته من صافي ربح كل عربية */
+  @IsOptional() @IsNumber() @Min(0) @Max(100) shippingPercent?: number;
   /** برأس المال: رأس ماله الافتتاحي بالجنيه */
   @IsOptional() @IsNumber() @Min(0) capital?: number;
   /** برأس المال: مصروف التشغيل للكرتونة */
@@ -138,4 +140,9 @@ export class PostItemsDto {
   @IsOptional() @Matches(DAY, { message: 'يجب أن يكون التاريخ بصيغة YYYY-MM-DD' })
   date?: string;
   @IsOptional() @IsString() note?: string;
+}
+
+/** تصفية شحن: كشوف عربيات تدخل تصفية الاسم. */
+export class SelectManifestsDto {
+  @IsArray() @ArrayNotEmpty() @IsString({ each: true }) manifestIds!: string[];
 }

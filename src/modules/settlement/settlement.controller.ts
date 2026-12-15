@@ -5,7 +5,7 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Requester, SettlementService } from './settlement.service';
 import { SettlementViewerGuard } from './settlement-viewer.guard';
 import {
-  CreatePartnerDto, CreatePriceListDto, PartnerUpsertDto, SelectInvoicesDto,
+  CreatePartnerDto, CreatePriceListDto, PartnerUpsertDto, SelectInvoicesDto, SelectManifestsDto,
   SetItemWeekDto, UpdatePartnerVehicleDto, UpdatePriceListDto,
   CapitalMovementDto, FixedRateDto, PartnerPaymentDto, PostItemsDto, SelectItemsDto,
 } from './dto/settlement.dto';
@@ -331,6 +331,34 @@ export class SettlementController {
     @CurrentUser() me: Requester,
   ) {
     return this.service.removeTruck(partnerId, invoiceId, me);
+  }
+
+  // --------------------- تصفية الشحن (كشوف العربيات) ---------------------
+
+  @Get(':partnerId/shipping/candidates')
+  @AdminOnly()
+  shippingCandidates(@Param('partnerId') partnerId: string, @CurrentUser() me: Requester) {
+    return this.service.shippingCandidates(partnerId, me);
+  }
+
+  @Post(':partnerId/shipping')
+  @AdminOnly()
+  addShipping(
+    @Param('partnerId') partnerId: string,
+    @Body() dto: SelectManifestsDto,
+    @CurrentUser() me: Requester,
+  ) {
+    return this.service.addShipping(partnerId, dto, me);
+  }
+
+  @Delete(':partnerId/shipping/:manifestId')
+  @AdminOnly()
+  removeShipping(
+    @Param('partnerId') partnerId: string,
+    @Param('manifestId') manifestId: string,
+    @CurrentUser() me: Requester,
+  ) {
+    return this.service.removeShipping(partnerId, manifestId, me);
   }
 
   /** فرض أسبوع على صنف في فاتورة (الدفع اتقسم على أسبوعين). */

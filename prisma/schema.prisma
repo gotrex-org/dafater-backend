@@ -499,6 +499,9 @@ model Transaction {
   // برأس المال: نصيب الاسم من صافي ربح فاتورة مختارة
   partnerVehicle   PartnerVehicle?         @relation(fields: [partnerVehicleId], references: [id], onDelete: Cascade)
   partnerVehicleId Int?                    @unique
+  // تصفية شحن: نصيب الاسم من ربح عربية (كشف عربية) مختارة
+  partnerManifest   PartnerManifest?      @relation(fields: [partnerManifestId], references: [id], onDelete: Cascade)
+  partnerManifestId Int?                  @unique
   // برأس المال (عربية): نصيب الاسم من ربح ما اتباع من عربية في فاتورة بيع واحدة.
   // المفتاح (العربية، فاتورة البيع) — partnerTruckSaleId رقم فاتورة البيع بدون علاقة.
   partnerTruck       PartnerTruck?         @relation(fields: [partnerTruckId], references: [id], onDelete: Cascade)
@@ -947,6 +950,8 @@ model Manifest {
   @@index([clearingAgentId])
   @@index([dealId])
 
+  // تصفية شحن: الأسماء اللي العربية دي داخلة في تصفيتهم
+  partnerManifests PartnerManifest[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -1223,6 +1228,9 @@ enum ShareBasis {
   // تصفية ثابتة: مبلغ بالجنيه لكل وحدة. لكل فاتورة شراء مختارة،
   // المستحق = الكمية × المبلغ المكتوب لها (ليس نسبة مئوية).
   FIXED
+  // تصفية شحن: نسبة ثابتة (shippingPercent) من صافي ربح كل عربية (كشف عربية) يختارها
+  // المالك — ربح العربية زي كشف العربية (vehicle-profit.ts)، والخسارة عليه بنفس النسبة.
+  SHIPPING
 }
 
 // الشريك: اسم وطريقة تصفية. التصفية تمشي على الفواتير المختارة له، وكشف
@@ -1245,6 +1253,8 @@ model Partner {
   capital       Float      @default(0)
   // مصروف تشغيل لكل كرتونة يُخصم من ربح الفاتورة. 0 = بدون خصم. (برأس المال فقط)
   cartonExpense Float      @default(0)
+  // تصفية شحن: نسبته من صافي ربح كل عربية مختارة (0–100).
+  shippingPercent Float    @default(0)
 
   // حساب الدخول. عند ربطه يرى صاحبه هذه التصفية فقط دون غيرها.
   user          User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
@@ -1264,6 +1274,7 @@ model Partner {
   capitalMovements PartnerCapitalMovement[]
   payments         PartnerPayment[]
   postings         PartnerPosting[]
+  manifests        PartnerManifest[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1560,4 +1571,20 @@ model Session {
   userAgent  String?
 
   @@index([userId])
+}
+
+// تصفية شحن: عربية (كشف عربية) مختارة في تصفية الاسم. نصيبه = صافي ربح العربية × نسبته
+// (Partner.shippingPercent)، وبيدخل حسابه بتاريخ الكشف (Transaction.partnerManifestId).
+model PartnerManifest {
+  id         Int      @id @default(autoincrement())
+  uid        String   @unique @default(cuid())
+  partner    Partner  @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+  partnerId  Int
+  manifest   Manifest @relation(fields: [manifestId], references: [id], onDelete: Cascade)
+  manifestId Int
+  transaction Transaction?
+  createdAt  DateTime @default(now())
+
+  @@unique([partnerId, manifestId])
+  @@index([manifestId])
 }
