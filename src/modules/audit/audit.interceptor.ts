@@ -41,7 +41,7 @@ async function settlementSnapshot(p: PrismaService, uid: string, parts: string[]
       shareBasis: row.shareBasis,
       capital: row.capital,
       cartonExpense: row.cartonExpense,
-      shippingPercent: row.shippingPercent,
+      shippingEnabled: row.shippingEnabled,
       active: row.active,
       note: row.note,
       supplierNames: row.suppliers.map((s) => s.supplier.name),
@@ -428,7 +428,7 @@ function buildSummary(entity: string, snap: any): string | null {
       if (s.shareBasis) {
         const how = s.shareBasis === 'FIXED' ? 'تصفية ثابتة'
           : `رأس مال ${fmtAmount(s.capital)}`;
-        return `تصفية: ${n(s.name)} — ${how}${s.shippingPercent > 0 ? ` + شحن ${s.shippingPercent}%` : ''}`;
+        return `تصفية: ${n(s.name)} — ${how}${s.shippingEnabled ? ' + شحن' : ''}`;
       }
       // الدفعة والحركة كلتاهما {amount, partner} — الدفعة دائماً موجبة وبلا
       // إشارة، فنميّزها بوجود الحركة في اللقطة لا بالمبلغ

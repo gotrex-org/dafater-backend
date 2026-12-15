@@ -15,8 +15,8 @@ export class PartnerUpsertDto {
   @IsOptional() @IsString() name?: string;
   /** CAPITAL = برأس المال · FIXED = تصفية ثابتة (مبلغ للوحدة) */
   @IsOptional() @IsIn(['CAPITAL', 'FIXED']) shareBasis?: 'CAPITAL' | 'FIXED';
-  /** تصفية الشحن (خيار مع أي طريقة): نسبته من صافي ربح كل عربية. 0 = غير مفعلة */
-  @IsOptional() @IsNumber() @Min(0) @Max(100) shippingPercent?: number;
+  /** تصفية الشحن (خيار مع أي طريقة): عربيات بمبلغ نقدي لكل عربية، زي الأصناف */
+  @IsOptional() @IsBoolean() shippingEnabled?: boolean;
   /** برأس المال: رأس ماله الافتتاحي بالجنيه */
   @IsOptional() @IsNumber() @Min(0) capital?: number;
   /** برأس المال: مصروف التشغيل للكرتونة */
@@ -145,4 +145,9 @@ export class PostItemsDto {
 /** تصفية شحن: كشوف عربيات تدخل تصفية الاسم. */
 export class SelectManifestsDto {
   @IsArray() @ArrayNotEmpty() @IsString({ each: true }) manifestIds!: string[];
+}
+
+/** تصفية الشحن: المبلغ النقدي للعربية — كتابته هي الموافقة. */
+export class ShippingAmountDto {
+  @IsNumber() @Min(0) amount!: number;
 }

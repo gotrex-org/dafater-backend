@@ -1228,7 +1228,7 @@ enum ShareBasis {
   // تصفية ثابتة: مبلغ بالجنيه لكل وحدة. لكل فاتورة شراء مختارة،
   // المستحق = الكمية × المبلغ المكتوب لها (ليس نسبة مئوية).
   FIXED
-  // قديم — مش مستخدم: تصفية الشحن بقت خيار مع أي طريقة (Partner.shippingPercent > 0).
+  // قديم — مش مستخدم: تصفية الشحن بقت خيار مع أي طريقة (Partner.shippingEnabled).
   // القيمة فاضلة في الـ enum لأن Postgres ما بيشيلش قيمة enum بسهولة.
   SHIPPING
 }
@@ -1253,8 +1253,8 @@ model Partner {
   capital       Float      @default(0)
   // مصروف تشغيل لكل كرتونة يُخصم من ربح الفاتورة. 0 = بدون خصم. (برأس المال فقط)
   cartonExpense Float      @default(0)
-  // تصفية الشحن (خيار مع أي طريقة): نسبته من صافي ربح كل عربية مختارة. 0 = غير مفعلة.
-  shippingPercent Float    @default(0)
+  // تصفية الشحن (خيار مع أي طريقة): عربيات (كشوف عربيات) بمبلغ نقدي لكل عربية، زي الأصناف.
+  shippingEnabled Boolean  @default(false)
 
   // حساب الدخول. عند ربطه يرى صاحبه هذه التصفية فقط دون غيرها.
   user          User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
@@ -1497,6 +1497,8 @@ model PartnerPosting {
   createdById Int?
 
   items PartnerItem[]
+  // تصفية الشحن: العربيات المرحّلة مع الأصناف في نفس الترحيل
+  manifests PartnerManifest[]
 
   createdAt DateTime @default(now())
 
@@ -1573,8 +1575,10 @@ model Session {
   @@index([userId])
 }
 
-// تصفية شحن: عربية (كشف عربية) مختارة في تصفية الاسم. نصيبه = صافي ربح العربية × نسبته
-// (Partner.shippingPercent)، وبيدخل حسابه بتاريخ الكشف (Transaction.partnerManifestId).
+// تصفية الشحن: عربية (كشف عربية) في تصفية الاسم — زي الصنف في التصفية الثابتة بالظبط:
+// صاحب الاسم يختارها فتستنى موافقة المالك، والمالك يوافق بكتابة المبلغ النقدي للعربية،
+// وبعدها تترحّل لكشف الحساب مع الأصناف (PartnerPosting) والمبلغ يتثبّت. المبلغ بيتخصم من
+// صافي الأرباح والخسائر (نوع «نصيب تصفية»، Transaction.partnerManifestId).
 model PartnerManifest {
   id         Int      @id @default(autoincrement())
   uid        String   @unique @default(cuid())
@@ -1582,9 +1586,16 @@ model PartnerManifest {
   partnerId  Int
   manifest   Manifest @relation(fields: [manifestId], references: [id], onDelete: Cascade)
   manifestId Int
+  // المبلغ النقدي للعربية بالجنيه — كتابته هي الموافقة
+  amount     Float?
+  approved   Boolean  @default(true)
+  posting      PartnerPosting? @relation(fields: [postingId], references: [id], onDelete: SetNull)
+  postingId    Int?
+  postedAmount Float?
   transaction Transaction?
   createdAt  DateTime @default(now())
 
   @@unique([partnerId, manifestId])
   @@index([manifestId])
+  @@index([postingId])
 }

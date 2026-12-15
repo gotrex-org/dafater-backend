@@ -5,7 +5,7 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Requester, SettlementService } from './settlement.service';
 import { SettlementViewerGuard } from './settlement-viewer.guard';
 import {
-  CreatePartnerDto, CreatePriceListDto, PartnerUpsertDto, SelectInvoicesDto, SelectManifestsDto,
+  CreatePartnerDto, CreatePriceListDto, PartnerUpsertDto, SelectInvoicesDto, SelectManifestsDto, ShippingAmountDto,
   SetItemWeekDto, UpdatePartnerVehicleDto, UpdatePriceListDto,
   CapitalMovementDto, FixedRateDto, PartnerPaymentDto, PostItemsDto, SelectItemsDto,
 } from './dto/settlement.dto';
@@ -334,15 +334,25 @@ export class SettlementController {
   }
 
   // --------------------- تصفية الشحن (كشوف العربيات) ---------------------
+  // زي الأصناف: صاحب الاسم يختار (بانتظار الموافقة)، والمالك يكتب المبلغ ويزيل.
+
+  @Put(':partnerId/shipping/:manifestId/amount')
+  @AdminOnly()
+  setShippingAmount(
+    @Param('partnerId') partnerId: string,
+    @Param('manifestId') manifestId: string,
+    @Body() dto: ShippingAmountDto,
+    @CurrentUser() me: Requester,
+  ) {
+    return this.service.setShippingAmount(partnerId, manifestId, dto, me);
+  }
 
   @Get(':partnerId/shipping/candidates')
-  @AdminOnly()
   shippingCandidates(@Param('partnerId') partnerId: string, @CurrentUser() me: Requester) {
     return this.service.shippingCandidates(partnerId, me);
   }
 
   @Post(':partnerId/shipping')
-  @AdminOnly()
   addShipping(
     @Param('partnerId') partnerId: string,
     @Body() dto: SelectManifestsDto,

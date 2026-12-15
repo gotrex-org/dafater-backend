@@ -220,6 +220,8 @@ export class SettlementItemsRepository {
     partnerId: number,
     data: { date: Date; note: string | null; createdById: number | null },
     items: { id: number; qty: number; price: number | null; amount: number }[],
+    // تصفية الشحن: العربيات بتترحّل مع الأصناف في نفس الترحيل
+    manifests: { id: number; amount: number }[] = [],
   ) {
     return this.prisma.$transaction(async (tx) => {
       const last = await tx.partnerPosting.findFirst({ where: { partnerId }, orderBy: { no: 'desc' }, select: { no: true } });
@@ -231,16 +233,27 @@ export class SettlementItemsRepository {
         });
         if (!count) throw new BadRequestException('صنف في القائمة اترحّل قبل كده — حدّث الصفحة');
       }
+      for (const m of manifests) {
+        const { count } = await tx.partnerManifest.updateMany({
+          where: { id: m.id, partnerId, postingId: null },
+          data: { postingId: posting.id, postedAmount: m.amount },
+        });
+        if (!count) throw new BadRequestException('عربية في القائمة اترحّلت قبل كده — حدّث الصفحة');
+      }
       return posting;
     });
   }
 
-  /** حذف ترحيل: أصنافه ترجع غير مرحّلة بقيمها الحالية. */
+  /** حذف ترحيل: أصنافه وعربياته ترجع غير مرحّلة بقيمها الحالية. */
   async deletePosting(id: number) {
     await this.prisma.$transaction([
       this.prisma.partnerItem.updateMany({
         where: { postingId: id },
         data: { postingId: null, postedQty: null, postedPrice: null, postedAmount: null },
+      }),
+      this.prisma.partnerManifest.updateMany({
+        where: { postingId: id },
+        data: { postingId: null, postedAmount: null },
       }),
       this.prisma.partnerPosting.delete({ where: { id } }),
     ]);
