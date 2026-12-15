@@ -312,9 +312,8 @@ export class ReportsService {
     }
 
     const warehouses = await this.prisma.warehouse.findMany({ select: { id: true, uid: true, name: true } });
-    const inventory = await Promise.all(warehouses.map(async (w) => ({
-      id: w.uid, name: w.name, value: await this.balances.warehouseValue(w.id),
-    })));
+    const values = await this.balances.warehouseValues();
+    const inventory = warehouses.map((w) => ({ id: w.uid, name: w.name, value: values.get(w.id) ?? 0 }));
 
     const netSales = sales - salesDiscount - salesReturns;
     const cost = cogs - returnsCost;

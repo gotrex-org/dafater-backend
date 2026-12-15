@@ -3,6 +3,9 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { computeUsdFifo, type FifoResult } from '../../common/usd-fifo';
 import { computeStock } from '../../common/stock';
 
+// أقصى عدد أصناف بتتحسب تكلفتها في نفس الوقت (كل صنف ~10 استعلامات).
+const UNIT_COST_CONCURRENCY = 3;
+
 @Injectable()
 export class BalancesRepository {
   constructor(private prisma: PrismaService) {}
@@ -280,36 +283,92 @@ export class BalancesRepository {
     return { lines, costAt, avg, avgBefore, hasPurchases: costs.length > 0 };
   }
 
-  async warehouseStock(warehouseId: number) {
-    const products = await this.prisma.product.findMany({ where: { service: false } });
-    const fifo = await this.usdFifo();
-    const rows = await Promise.all(
-      products.map(async (p) => {
-        const qty = await this.stockOf(p.id, warehouseId);
-        // متوسط سعر الشراء المرجّح؛ سعر التقييم اليدوي بس للصنف اللي مالوش فواتير شراء.
-        const cost = await this.unitCost(p.id, fifo);
-        // سعر الشراء/البيع الثابت بيتبعت مع الرصيد عشان يتعرض ويتعدّل من شاشة
-        // المخازن على طول — هما نفسهم اللي بيتحطّوا تلقائيًا في سطر الفاتورة.
-        return {
-          // رصيد سالب (بيع قبل الشراء) مالوش قيمة — مايتخصمش من قيمة المخزون، وبيتسعّر
-          // لما الشراء يتسجّل. نفس قاعدة البيع قبل الشراء في تقرير التجارة.
-          productId: p.uid, name: p.name, unit: p.unit, qty, cost, value: qty > 0 ? qty * cost : 0,
-          purchasePrice: p.purchasePrice, salePrice: p.salePrice,
-        };
+  /**
+   * رصيد كل صنف في كل مخزن (`${productId}:${warehouseId}`) — 4 استعلامات بس بدل
+   * computeStock لكل صنف. نفس قواعد computeStock: الفواتير الحقيقية غير المعلقة
+   * والمرتجعات والتسويات والإعارة.
+   */
+  async stockMap(): Promise<Map<string, number>> {
+    const [items, rets, adjs, loans] = await Promise.all([
+      this.prisma.invoiceItem.findMany({
+        where: { invoice: { fake: false, pending: false } },
+        select: { productId: true, qty: true, invoice: { select: { kind: true, warehouseId: true } } },
       }),
-    );
-    return rows;
+      this.prisma.returnItem.findMany({ select: { productId: true, qty: true, return: { select: { kind: true, warehouseId: true } } } }),
+      this.prisma.adjustment.findMany({ select: { productId: true, warehouseId: true, qty: true } }),
+      this.prisma.loan.findMany({ select: { productId: true, warehouseId: true, qty: true, returnedQty: true } }),
+    ]);
+    const qty = new Map<string, number>();
+    const add = (pid: number, wid: number, q: number) => { const k = `${pid}:${wid}`; qty.set(k, (qty.get(k) ?? 0) + q); };
+    for (const it of items) add(it.productId, it.invoice.warehouseId, it.invoice.kind === 'PURCHASE' ? it.qty : -it.qty);
+    for (const it of rets) add(it.productId, it.return.warehouseId, it.return.kind === 'SALE' ? it.qty : -it.qty);
+    for (const a of adjs) add(a.productId, a.warehouseId, a.qty);
+    for (const l of loans) add(l.productId, l.warehouseId, (l.returnedQty ?? 0) - l.qty);
+    return qty;
+  }
+
+  /**
+   * تكلفة الوحدة لأصناف كتير. كل صنف حوالي 10 استعلامات، فبنشتغل على عدد محدود في نفس
+   * الوقت: Promise.all على كل الأصناف كان بيبعت آلاف الاستعلامات مرة واحدة ويقفل اتصالات
+   * قاعدة البيانات، فأي عملية تانية في البرنامج تستنى لحد ما تخلص (timeout).
+   */
+  async unitCosts(productIds: number[], fifo?: FifoResult): Promise<Map<number, number>> {
+    fifo ??= await this.usdFifo();
+    const out = new Map<number, number>();
+    const queue = [...new Set(productIds)];
+    const worker = async () => {
+      for (let id = queue.shift(); id !== undefined; id = queue.shift()) out.set(id, await this.unitCost(id, fifo));
+    };
+    await Promise.all(Array.from({ length: Math.min(UNIT_COST_CONCURRENCY, queue.length) }, worker));
+    return out;
+  }
+
+  async warehouseStock(warehouseId: number) {
+    const [products, stock] = await Promise.all([
+      this.prisma.product.findMany({ where: { service: false }, orderBy: { id: 'asc' } }),
+      this.stockMap(),
+    ]);
+    // متوسط سعر الشراء المرجّح؛ سعر التقييم اليدوي بس للصنف اللي مالوش فواتير شراء.
+    const costs = await this.unitCosts(products.map((p) => p.id));
+    return products.map((p) => {
+      const qty = stock.get(`${p.id}:${warehouseId}`) ?? 0;
+      const cost = costs.get(p.id) ?? 0;
+      // سعر الشراء/البيع الثابت بيتبعت مع الرصيد عشان يتعرض ويتعدّل من شاشة
+      // المخازن على طول — هما نفسهم اللي بيتحطّوا تلقائيًا في سطر الفاتورة.
+      return {
+        // رصيد سالب (بيع قبل الشراء) مالوش قيمة — مايتخصمش من قيمة المخزون، وبيتسعّر
+        // لما الشراء يتسجّل. نفس قاعدة البيع قبل الشراء في تقرير التجارة.
+        productId: p.uid, name: p.name, unit: p.unit, qty, cost, value: qty > 0 ? qty * cost : 0,
+        purchasePrice: p.purchasePrice, salePrice: p.salePrice,
+      };
+    });
+  }
+
+  /** قيمة المخزون لكل مخزن مرة واحدة — التكلفة بتتحسب بس للأصناف اللي ليها رصيد موجب. */
+  async warehouseValues(): Promise<Map<number, number>> {
+    const [products, stock] = await Promise.all([
+      this.prisma.product.findMany({ where: { service: false }, select: { id: true } }),
+      this.stockMap(),
+    ]);
+    const goods = new Set(products.map((p) => p.id));
+    const positive: [number, number, number][] = [];
+    for (const [k, q] of stock) {
+      const [pid, wid] = k.split(':').map(Number);
+      if (q > 0 && goods.has(pid)) positive.push([pid, wid, q]);
+    }
+    const costs = await this.unitCosts(positive.map(([pid]) => pid));
+    const byWh = new Map<number, number>();
+    for (const [pid, wid, q] of positive) byWh.set(wid, (byWh.get(wid) ?? 0) + q * (costs.get(pid) ?? 0));
+    return byWh;
   }
 
   async warehouseValue(warehouseId: number): Promise<number> {
-    const rows = await this.warehouseStock(warehouseId);
-    return rows.reduce((s, r) => s + r.value, 0);
+    return (await this.warehouseValues()).get(warehouseId) ?? 0;
   }
 
   async totalInventoryValue(): Promise<number> {
-    const whs = await this.prisma.warehouse.findMany();
     let total = 0;
-    for (const w of whs) total += await this.warehouseValue(w.id);
+    for (const v of (await this.warehouseValues()).values()) total += v;
     return total;
   }
 }

@@ -19,5 +19,6 @@ export class BalancesService {
   usdFifo(before?: Date) { return this.repo.usdFifo(before); }
   warehouseStock(warehouseId: number) { return this.repo.warehouseStock(warehouseId); }
   warehouseValue(warehouseId: number) { return this.repo.warehouseValue(warehouseId); }
+  warehouseValues() { return this.repo.warehouseValues(); }
   totalInventoryValue() { return this.repo.totalInventoryValue(); }
 }

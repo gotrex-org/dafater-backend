@@ -39,11 +39,9 @@ export class DashboardService {
     );
 
     const warehouses = await this.repo.findAllWarehouses();
-    const warehouseValues = await Promise.all(
-      warehouses.map(async (w) => ({
-        id: w.uid, name: w.name, value: await this.balances.warehouseValue(w.id),
-      })),
-    );
+    // كل المخازن في حسبة واحدة (التكلفة لكل صنف مرة واحدة مش مرة لكل مخزن)
+    const values = await this.balances.warehouseValues();
+    const warehouseValues = warehouses.map((w) => ({ id: w.uid, name: w.name, value: values.get(w.id) ?? 0 }));
     const inventoryValue = warehouseValues.reduce((s, w) => s + w.value, 0);
 
     return {
