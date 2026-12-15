@@ -13,9 +13,9 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 export class PartnerUpsertDto {
   @IsOptional() @IsString() name?: string;
-  /** CAPITAL = برأس المال · FIXED = تصفية ثابتة (مبلغ للوحدة) · SHIPPING = تصفية شحن */
-  @IsOptional() @IsIn(['CAPITAL', 'FIXED', 'SHIPPING']) shareBasis?: 'CAPITAL' | 'FIXED' | 'SHIPPING';
-  /** تصفية شحن: نسبته من صافي ربح كل عربية */
+  /** CAPITAL = برأس المال · FIXED = تصفية ثابتة (مبلغ للوحدة) */
+  @IsOptional() @IsIn(['CAPITAL', 'FIXED']) shareBasis?: 'CAPITAL' | 'FIXED';
+  /** تصفية الشحن (خيار مع أي طريقة): نسبته من صافي ربح كل عربية. 0 = غير مفعلة */
   @IsOptional() @IsNumber() @Min(0) @Max(100) shippingPercent?: number;
   /** برأس المال: رأس ماله الافتتاحي بالجنيه */
   @IsOptional() @IsNumber() @Min(0) capital?: number;

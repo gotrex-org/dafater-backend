@@ -643,33 +643,26 @@ export class SettlementService {
     // حساب المورد (إيداعات ورصيد) للمدير فقط — الشريك يرى تصفيته لا حساب المورد
     const supplierAccount = me.admin ? await this.supplierAccount(partner) : null;
 
-    if (partner.shareBasis === 'SHIPPING') {
-      const [list, moves] = await Promise.all([this.shipping.compute(partner), this.repo.capitalMovements(partner.id)]);
-      await this.syncLedger(partner, undefined, undefined, list);
-      const counted = list.filter((v) => v.computable);
-      return {
-        partner: this.present(partner),
-        totals: null,
-        fixedTotals: null,
-        shippingTotals: {
-          capital: r2(partner.capital + moves.reduce((s, m) => s + m.amount, 0)),
-          percent: partner.shippingPercent,
-          profit: r2(counted.reduce((s, v) => s + (v.rawProfit ?? 0), 0)),
-          share: r2(counted.reduce((s, v) => s + (v.rawShare ?? 0), 0)),
-          vehicles: list.length,
-          /** عربيات فيها بنود شحن غير مربوطة — غير محسوبة */
-          notComputed: list.length - counted.length,
-        },
-        shipping: list.map(({ rowId, rawProfit, rawShare, ...rest }) => rest),
-        supplierAccount,
-        vehicles: [],
-      };
-    }
+    // تصفية الشحن خيار إضافي مع أي طريقة (نسبة > 0): عربياتها جنب فواتير/أصناف الطريقة
+    const shipList = this.shippingOn(partner) ? await this.shipping.compute(partner) : [];
+    const shipCounted = shipList.filter((v) => v.computable);
+    const shippingPart = {
+      shippingTotals: this.shippingOn(partner) ? {
+        percent: partner.shippingPercent,
+        profit: r2(shipCounted.reduce((s, v) => s + (v.rawProfit ?? 0), 0)),
+        share: r2(shipCounted.reduce((s, v) => s + (v.rawShare ?? 0), 0)),
+        vehicles: shipList.length,
+        /** عربيات فيها بنود شحن غير مربوطة — غير محسوبة */
+        notComputed: shipList.length - shipCounted.length,
+      } : null,
+      shipping: shipList.map(({ rowId, rawProfit, rawShare, ...rest }) => rest),
+    };
 
     if (partner.shareBasis === 'FIXED') {
       const [list, moves] = await Promise.all([this.fixedItems(partner), this.repo.capitalMovements(partner.id)]);
-      await this.syncLedger(partner, list);
+      await this.syncLedger(partner, list, undefined, shipList);
       return {
+        ...shippingPart,
         partner: this.present(partner),
         totals: null,
         fixedTotals: {
@@ -700,7 +693,7 @@ export class SettlementService {
     ]);
     const trucks = await this.trucks.compute(partner, moves);
     // نصيبه من كل فاتورة في حسابه — يتحدّث مع أي تعديل في الفواتير أو قوائم الأسعار
-    await this.syncLedger(partner, undefined, trucks);
+    await this.syncLedger(partner, undefined, trucks, shipList);
     // نجمع الخام ونقرّب مرة واحدة، حتى لا يختلف مجموع الصفوف عن الإجمالي بقروش
     const counted = list.filter((v) => v.rawShare !== null);
     const truckShare = trucks.reduce((s, t) => s + (t.computable ? t.rawShare : 0), 0);
@@ -725,6 +718,7 @@ export class SettlementService {
       needsPricing: list.filter((v) => v.needsPricing).length,
     };
     return {
+      ...shippingPart,
       partner: this.present(partner),
       totals,
       fixedTotals: null,
@@ -787,9 +781,14 @@ export class SettlementService {
 
   // ------------------------------ تصفية الشحن ------------------------------
 
+  /** تصفية الشحن خيار إضافي مع أي طريقة — مفعّلة لما النسبة أكبر من صفر. */
+  private shippingOn(partner: { shippingPercent: number }) {
+    return partner.shippingPercent > 0;
+  }
+
   private requireShipping(partner: PartnerRow) {
-    if (partner.shareBasis !== 'SHIPPING') {
-      throw new BadRequestException(`طريقة تصفية «${partner.name}» ليست تصفية شحن`);
+    if (!this.shippingOn(partner)) {
+      throw new BadRequestException(`تصفية الشحن غير مفعلة لـ «${partner.name}». فعّلها من إعدادات التصفية.`);
     }
   }
 
@@ -1252,22 +1251,11 @@ export class SettlementService {
       /** سطر ترحيل (بالضغط عليه تظهر أصنافه) */
       posting?: boolean;
     }[];
-    if (partner.shareBasis === 'SHIPPING') {
-      const list = await this.shipping.compute(partner);
-      await this.syncLedger(partner, undefined, undefined, list);
-      // العربية غير المحسوبة ما بتطلعش سطر — نفس قاعدة الفاتورة غير المحسوبة
-      rows = list
-        .filter((v) => v.rawShare !== null && r2(v.rawShare) !== 0)
-        .map((v) => ({
-          date: new Date(v.date),
-          label: `عربية ${v.vehicleNo || v.vehicleLabel || `كشف #${v.no}`}`,
-          source: `صافي ربح ${r2(v.rawProfit ?? 0)} × ${v.percent}%${v.clientName ? ` — ${v.clientName}` : ''}`,
-          amount: v.rawShare ?? 0,
-          kind: 'DUE' as const,
-        }));
-    } else if (fixed) {
+    // تصفية الشحن (خيار إضافي): سطر لكل عربية محسوبة، جنب سطور الطريقة نفسها
+    const shipList = this.shippingOn(partner) ? await this.shipping.compute(partner) : [];
+    if (fixed) {
       const list = await this.fixedItems(partner);
-      await this.syncLedger(partner, list);
+      await this.syncLedger(partner, list, undefined, shipList);
       // سطر واحد لكل ترحيل بإجمالي أصنافه — زي قيمة فاتورة، وبالضغط عليه تظهر الأصناف
       const groups = new Map<string, { no: number; date: Date; amount: number; count: number }>();
       for (const v of list) {
@@ -1289,7 +1277,7 @@ export class SettlementService {
     } else {
       const list = await this.vehicles(partner, true);
       const trucks = await this.trucks.compute(partner, await this.repo.capitalMovements(partner.id));
-      await this.syncLedger(partner, undefined, trucks);
+      await this.syncLedger(partner, undefined, trucks, shipList);
       // العربية: سطر لكل فاتورة بيع اتصرف فيها منها (نفس سطور حسابه)
       const truckRows = trucks.filter((t) => t.computable).flatMap((t) => t.saleShares
         .filter((g) => r2(g.share) !== 0)
@@ -1313,6 +1301,17 @@ export class SettlementService {
           kind: 'DUE' as const,
         }));
       rows.push(...truckRows);
+    }
+    // العربية غير المحسوبة ما بتطلعش سطر — نفس قاعدة الفاتورة غير المحسوبة
+    for (const v of shipList) {
+      if (v.rawShare === null || r2(v.rawShare) === 0) continue;
+      rows.push({
+        date: new Date(v.date),
+        label: `شحن — عربية ${v.vehicleNo || v.vehicleLabel || `كشف #${v.no}`}`,
+        source: `صافي ربح ${r2(v.rawProfit ?? 0)} × ${v.percent}%${v.clientName ? ` — ${v.clientName}` : ''}`,
+        amount: v.rawShare,
+        kind: 'DUE' as const,
+      });
     }
 
     const dues =rows.reduce((s, r) => s + r.amount, 0);
@@ -1444,7 +1443,7 @@ export class SettlementService {
   ) {
     const fixed = partner.shareBasis === 'FIXED';
     const capital = partner.shareBasis === 'CAPITAL';
-    const ship = partner.shareBasis === 'SHIPPING';
+    const ship = this.shippingOn(partner);
     const partyId = await this.ledger.ensureParty(partner);
     const [list, vehicles, moves, payments, shipping] = await Promise.all([
       fixed ? (items ?? this.fixedItems(partner)) : Promise.resolve([]),

@@ -427,9 +427,8 @@ function buildSummary(entity: string, snap: any): string | null {
       // اللقطة تختلف بحسب القسم: اسم، حركة رأس مال، مبلغ للوحدة، أو قائمة أسعار
       if (s.shareBasis) {
         const how = s.shareBasis === 'FIXED' ? 'تصفية ثابتة'
-          : s.shareBasis === 'SHIPPING' ? `تصفية شحن ${s.shippingPercent ?? 0}%`
           : `رأس مال ${fmtAmount(s.capital)}`;
-        return `تصفية: ${n(s.name)} — ${how}`;
+        return `تصفية: ${n(s.name)} — ${how}${s.shippingPercent > 0 ? ` + شحن ${s.shippingPercent}%` : ''}`;
       }
       // الدفعة والحركة كلتاهما {amount, partner} — الدفعة دائماً موجبة وبلا
       // إشارة، فنميّزها بوجود الحركة في اللقطة لا بالمبلغ
