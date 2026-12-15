@@ -60,9 +60,11 @@ export class TreasuryRepository {
       merged = merged.filter((r) => allowedIds.has(r.treasuryId) || (r.treasuryId2 != null && allowedIds.has(r.treasuryId2)));
     }
 
+    // بترتيب الإدخال (الأحدث فوق) مش بتاريخ الحركة: حركة اتسجلت النهارده بتاريخ قديم
+    // تظهر آخر معاملة، وتاريخها الأصلي ظاهر في عمود التاريخ.
     merged.sort((a, b) => {
-      const d = new Date(b.date).getTime() - new Date(a.date).getTime();
-      return d !== 0 ? d : new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      const d = new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      return d !== 0 ? d : b.id - a.id;
     });
 
     const { all, page, pageSize, skip, take } = pageParams(q);
@@ -77,7 +79,8 @@ export class TreasuryRepository {
   private async accountMovements(acc: { id: number; opening: number }, cashCondition: any, primaryOnly: boolean) {
     const txns = await this.prisma.transaction.findMany({
       where: { AND: [cashCondition, { OR: [{ treasuryId: acc.id }, { treasuryId2: acc.id }] }] },
-      orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
+      // ترتيب الإدخال — والرصيد التراكمي ماشي بنفس الترتيب، فكل سطر رصيده بعد ما اتسجل.
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       // invoice/deal uids let the frontend deep-link a movement back to its source
       // document (the UidSerializer maps invoiceId/dealId → the related uid only when
       // the relation is included here).
