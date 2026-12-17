@@ -3,6 +3,10 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { paginate, pageParams, buildPage } from '../../common/pagination';
 import { TreasuryDto } from './dto/treasury.dto';
+import { localDayOf } from '../../common/local-day';
+import { numberForms, searchMatcher } from '../../common/text-search';
+
+const ACTIVITY_AR: Record<string, string> = { TRADE: 'تجارة', SHIPPING: 'شحن', SHARED: 'مشترك' };
 
 @Injectable()
 export class TreasuryRepository {
@@ -46,7 +50,8 @@ export class TreasuryRepository {
       const { all, page, pageSize, skip, take } = pageParams(q);
       if (!acc) return buildPage([], 0, page, pageSize);
 
-      const withBalance = (await this.accountMovements(acc, cashCondition, false)).reverse();
+      // الفلتر بعد حساب الرصيد، فرصيد كل سطر يفضل رصيده الحقيقي
+      const withBalance = this.applyFilters((await this.accountMovements(acc, cashCondition, false)).reverse(), q);
       const data = all ? withBalance : withBalance.slice(skip, skip + take);
       return buildPage(data, withBalance.length, page, pageSize);
     }
@@ -60,6 +65,8 @@ export class TreasuryRepository {
       merged = merged.filter((r) => allowedIds.has(r.treasuryId) || (r.treasuryId2 != null && allowedIds.has(r.treasuryId2)));
     }
 
+    merged = this.applyFilters(merged, q);
+
     // بترتيب الإدخال (الأحدث فوق) مش بتاريخ الحركة: حركة اتسجلت النهارده بتاريخ قديم
     // تظهر آخر معاملة، وتاريخها الأصلي ظاهر في عمود التاريخ.
     merged.sort((a, b) => {
@@ -70,6 +77,28 @@ export class TreasuryRepository {
     const { all, page, pageSize, skip, take } = pageParams(q);
     const data = all ? merged : merged.slice(skip, skip + take);
     return buildPage(data, merged.length, page, pageSize);
+  }
+
+  /**
+   * فلتر الحركات: من/إلى على تاريخ الحركة (يوم القاهرة)، والبحث الحر على كل اللي
+   * ظاهر في السطر — النوع والبيان والطرف والخزنة والبند والمستخدم والمبالغ والرصيد
+   * والتاريخ ورقم الفاتورة/الصفقة.
+   */
+  private applyFilters(rows: any[], q: PaginationQueryDto) {
+    const match = searchMatcher(q.search);
+    if (!match && !q.from && !q.to) return rows;
+    return rows.filter((t) => {
+      const day = localDayOf(new Date(t.date));
+      if (q.from && day < q.from) return false;
+      if (q.to && day > q.to) return false;
+      if (!match) return true;
+      return match([
+        t.type, t.note, t.party?.name, t.treasury?.name, t.treasury2?.name, t.category?.name,
+        t.createdBy?.name, ACTIVITY_AR[t.activity], day, t.uid, t.invoice?.uid, t.deal?.uid,
+        ...numberForms(t.cashIn), ...numberForms(t.cashOut), ...numberForms(t.cashIn2),
+        ...numberForms(t.cashOut2), ...numberForms(t.balance),
+      ]);
+    });
   }
 
   // Full running-balance history for one account, oldest→newest. `primaryOnly` restricts
