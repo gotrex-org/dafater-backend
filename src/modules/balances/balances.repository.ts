@@ -193,7 +193,8 @@ export class BalancesRepository {
   }
 
   /**
-   * تكلفة وحدة الصنف الحالية = متوسط سعر الشراء المرجّح بالكمية للرصيد الموجود.
+   * تكلفة وحدة الصنف الحالية = سعر البضاعة الموجودة فعلاً (الوارد أولاً يصرف أولاً):
+   * 200 بـ50 + 200 بـ52 = 51، ولو اتباع 200 يفضل 200 بـ52 = 52.
    * صنف مالوش أي فاتورة شراء مسعّرة: سعر التقييم اليدوي لو متكتب، وإلا صفر.
    */
   async unitCost(productId: number, fifo?: FifoResult): Promise<number> {
@@ -204,12 +205,13 @@ export class BalancesRepository {
   }
 
   /**
-   * تكلفة بيعات الصنف بالمتوسط المرجّح المتحرّك: كل فاتورة شراء بتدخل على الرصيد الموجود
-   * (الرصيد × المتوسط + الكمية × تكلفة الفاتورة) ÷ الرصيد الجديد، والبيعة بتاخد المتوسط
-   * وقت البيع — شراء بعدها ما يغيّرهاش. 50 بـ 35 + 105 بـ 40 + 30 بـ 45 → 39.46.
-   * الكمية اللي اتباعت من غير رصيد تكلفتها أول شراء بعدها، ولو لسه ما اتشرتش تبقى
-   * pendingQty وبره التقارير لحد الشراء. نفس اليوم: الوارد يتحسب قبل المنصرف.
-   * المرتجع والتسوية والإعارة بيغيّروا الكمية بس، والمتوسط زي ما هو.
+   * تكلفة بيعات الصنف بالوارد أولاً يصرف أولاً (FIFO): كل فاتورة شراء دفعة بسعرها، والبيعة
+   * بتسحب من أقدم دفعة موجودة وتكلفتها أسعار الدفعات اللي سحبت منها. فالرصيد الباقي دايماً
+   * بسعر البضاعة الموجودة فعلاً: 200 بـ50 + 200 بـ52 → 51، بيع 200 → الباقي 200 بـ52.
+   * الكمية اللي اتباعت من غير رصيد تكلفتها أول شراء بعدها (والشراء ده بيغطيها الأول)، ولو
+   * لسه ما اتشرتش تبقى pendingQty وبره التقارير لحد الشراء. نفس اليوم: الوارد قبل المنصرف.
+   * مرتجع البيع ورجوع الإعارة والتسوية بالزيادة بيرجعوا كدفعة قدام بسعر آخر منصرف؛
+   * مرتجع الشراء والإعارة والتسوية بالنقص بيسحبوا من أقدم دفعة.
    */
   async saleCosting(productId: number, fifo?: FifoResult) {
     const costs = await this.purchaseCosts(productId, fifo);
@@ -244,31 +246,59 @@ export class BalancesRepository {
     events.sort((a, b) => a.at.getTime() - b.at.getTime() || b.qty - a.qty);
 
     const lines = new Map<number, { qty: number; cost: number; pendingQty: number }>();
-    // المتوسط بعد كل حركة — costAt(تاريخ) للمرتجعات في التقارير.
+    // السعر الحالي بعد كل حركة — costAt(تاريخ) للمرتجعات في التقارير.
     const history: { at: Date; avg: number | null }[] = [];
-    let stock = 0;
-    let avg: number | null = null;
+    // دفعات الرصيد من الأقدم للأحدث. unit = null: فاتورة دولار لسه ما اتسعّرتش ومفيش سعر قبلها.
+    const layers: { qty: number; unit: number | null }[] = [];
+    let deficit = 0; // كمية اتباعت من غير رصيد واتسعّرت بأول شراء بعدها
+    let lastUnit: number | null = null; // آخر سعر معروف — للصنف اللي رصيده خلص
+    let lastOut: number | null = null; // سعر آخر كمية خرجت — للمرتجع
+    const current = (): number | null => {
+      let q = 0; let v = 0;
+      for (const l of layers) if (l.unit != null) { q += l.qty; v += l.qty * l.unit; }
+      return q > 0 ? v / q : lastUnit;
+    };
+    /** تسحب من أقدم دفعة؛ بترجع الكمية والتكلفة اللي اتسعّرت واللي مالهاش سعر والعجز. */
+    const take = (want: number, at: Date) => {
+      let qty = 0; let cost = 0; let pending = 0;
+      while (want > 1e-9 && layers.length) {
+        const l = layers[0];
+        const q = Math.min(want, l.qty);
+        const u = l.unit ?? firstAfter(at);
+        if (u == null) pending += q; else { qty += q; cost += q * u; lastOut = u; }
+        l.qty -= q; want -= q;
+        if (l.qty <= 1e-9) layers.shift();
+      }
+      return { qty, cost, pending, short: Math.max(0, want) };
+    };
     for (const e of events) {
       if (e.saleItemId != null) {
-        const sold = -e.qty;
-        const covered = Math.max(0, Math.min(sold, stock));
-        const short = sold - covered;
-        const coveredUnit = avg ?? firstAfter(e.at);
+        const r = take(-e.qty, e.at);
         const shortUnit = firstAfter(e.at);
+        if (r.short > 0) deficit += r.short;
         lines.set(e.saleItemId, {
-          qty: (coveredUnit == null ? 0 : covered) + (shortUnit == null ? 0 : short),
-          cost: covered * (coveredUnit ?? 0) + short * (shortUnit ?? 0),
-          pendingQty: (coveredUnit == null ? covered : 0) + (shortUnit == null ? short : 0),
+          qty: r.qty + (shortUnit == null ? 0 : r.short),
+          cost: r.cost + r.short * (shortUnit ?? 0),
+          pendingQty: r.pending + (shortUnit == null ? r.short : 0),
         });
       } else if (e.purchaseInvoiceId != null && e.qty > 0) {
-        // فاتورة دولار لسه ما اتسعّرتش من الوكيل: بتدخل بالمتوسط الحالي لحد التسعير.
-        // البند المجاني بيزوّد الكمية بتكلفة صفر (تكلفة الفاتورة كلها على البنود المسعّرة).
-        const unit = e.free ? 0 : unitOf.get(e.purchaseInvoiceId) ?? avg;
-        if (unit != null) avg = stock > 0 && avg != null ? (stock * avg + e.qty * unit) / (stock + e.qty) : unit;
+        // البند المجاني بيدخل بتكلفة صفر. فاتورة دولار لسه ما اتسعّرتش: بالسعر الحالي لحد التسعير.
+        const unit = e.free ? 0 : unitOf.get(e.purchaseInvoiceId) ?? current();
+        if (unit != null && !e.free) lastUnit = unit;
+        const cover = Math.min(deficit, e.qty); // الشراء بيغطي اللي اتباع قبله الأول
+        deficit -= cover;
+        if (e.qty - cover > 0) layers.push({ qty: e.qty - cover, unit });
+      } else if (e.qty > 0) {
+        const cover = Math.min(deficit, e.qty);
+        deficit -= cover;
+        if (e.qty - cover > 0) layers.unshift({ qty: e.qty - cover, unit: lastOut ?? current() });
+      } else if (e.qty < 0) {
+        const r = take(-e.qty, e.at);
+        deficit += r.short;
       }
-      stock += e.qty;
-      history.push({ at: e.at, avg });
+      history.push({ at: e.at, avg: current() });
     }
+    const avg = current();
     const costAt = (d: Date) => {
       let v: number | null = null;
       for (const h of history) { if (h.at <= d) v = h.avg; else break; }
@@ -328,7 +358,7 @@ export class BalancesRepository {
       this.prisma.product.findMany({ where: { service: false }, orderBy: { id: 'asc' } }),
       this.stockMap(),
     ]);
-    // متوسط سعر الشراء المرجّح؛ سعر التقييم اليدوي بس للصنف اللي مالوش فواتير شراء.
+    // سعر البضاعة الموجودة (الوارد أولاً يصرف أولاً)؛ سعر التقييم اليدوي بس للصنف اللي مالوش فواتير شراء.
     const costs = await this.unitCosts(products.map((p) => p.id));
     return products.map((p) => {
       const qty = stock.get(`${p.id}:${warehouseId}`) ?? 0;
