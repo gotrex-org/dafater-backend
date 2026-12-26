@@ -25,6 +25,7 @@ function sameContent(a: UpdateInvoiceDto, b: UpdateInvoiceDto) {
     items: d.items.map((it) => ({
       p: it.productId, q: num(it.qty), pr: num(it.price),
       f: num(it.freight), ft: num(it.freight) > 0 ? str(it.freightTreasuryId) : '', fn: num(it.freight) > 0 ? str(it.freightNote) : '',
+      fc: num(it.freight) > 0 ? str(it.freightContractorId) : '', fp: num(it.freight) > 0 ? num(it.freightPaid) : 0,
       t: num(it.tea), tt: num(it.tea) > 0 ? str(it.teaTreasuryId) : '', tn: num(it.tea) > 0 ? str(it.teaNote) : '',
       cq: num(it.commissionQty), cp: num(it.commissionPrice),
       cpp: num(it.commissionQty) * num(it.commissionPrice) > 0 ? str(it.commissionPartyId) : '',
@@ -230,7 +231,8 @@ export class InvoicesService {
   // ناولون/شاي بيتخصموا نقدًا — كل واحد لازمه خزينة (خاصة بيه أو خزينة الفاتورة).
   private assertTreasuryForExtras(dto: CreateInvoiceDto | UpdateInvoiceDto) {
     if (dto.fake) return;
-    const missingFreight = dto.items.some((it) => (it.freight ?? 0) > 0 && !it.freightTreasuryId && !dto.treasuryId);
+    // على مقاول: الخزنة مطلوبة بس للجزء المدفوع الآن.
+    const missingFreight = dto.items.some((it) => (it.freight ?? 0) > 0 && (!it.freightContractorId || (it.freightPaid ?? 0) > 0) && !it.freightTreasuryId && !dto.treasuryId);
     const missingTea = dto.items.some((it) => (it.tea ?? 0) > 0 && !it.teaTreasuryId && !dto.treasuryId);
     if (missingFreight || missingTea) {
       throw new BadRequestException('حددت ناولوناً أو شاياً. اختر الخزنة التي يخرج منها المبلغ');
@@ -310,6 +312,8 @@ export class InvoicesService {
         freight: it.freight,
         freightTreasuryId: it.freightTreasury?.uid,
         freightNote: it.freightNote ?? undefined,
+        freightContractorId: it.freightContractor?.uid,
+        freightPaid: it.freightPaid,
         tea: it.tea,
         teaTreasuryId: it.teaTreasury?.uid,
         teaNote: it.teaNote ?? undefined,

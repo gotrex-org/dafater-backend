@@ -1,9 +1,9 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InvoiceKind, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { paginate } from '../../common/pagination';
-import { INVOICE_CHARGES_TX_TYPE } from '../../common/activity';
+import { INVOICE_CHARGES_TX_TYPE, INVOICE_CONTRACTOR_FREIGHT_TYPE } from '../../common/activity';
 import { assertCashCurrency, assertCashTreasury, assertLineCashTreasury } from '../../common/currency-guard';
 import { CreateInvoiceDto, UpdateInvoiceDto, CommissionDto } from './dto/invoices.dto';
 import { assertSaleStock } from '../../common/stock';
@@ -18,7 +18,7 @@ const lockWarehouse = (tx: Prisma.TransactionClient, warehouseId: number) =>
 // كل endpoint بيرجّع فاتورة بيستخدم الـ include ده — عشان الفاتورة اللي بتوصل
 // للمحرر تبقى كاملة بنفس البيانات اللي اتسجّلت، الخزنة من ضمنها، من أي شاشة
 // اتفتحت منها (القايمة أو صفحة الفاتورة).
-const INVOICE_INCLUDE = { items: { orderBy: { id: 'asc' }, include: { product: true, commissionParty: { select: { uid: true, name: true } }, freightTreasury: { select: { uid: true, name: true } }, teaTreasury: { select: { uid: true, name: true } } } }, charges: { orderBy: { id: 'asc' }, include: { chargeType: { select: { uid: true, name: true } }, manifest: { select: { uid: true, no: true } } } }, party: true, warehouse: true, treasury: { select: { uid: true, name: true } } } as const;
+const INVOICE_INCLUDE = { items: { orderBy: { id: 'asc' }, include: { product: true, commissionParty: { select: { uid: true, name: true } }, freightTreasury: { select: { uid: true, name: true } }, freightContractor: { select: { uid: true, name: true } }, teaTreasury: { select: { uid: true, name: true } } } }, charges: { orderBy: { id: 'asc' }, include: { chargeType: { select: { uid: true, name: true } }, manifest: { select: { uid: true, no: true } } } }, party: true, warehouse: true, treasury: { select: { uid: true, name: true } } } as const;
 
 type Totals = { itemsTotal: number; chargesTotal: number; paid: number; discount: number };
 
@@ -525,6 +525,11 @@ export class InvoicesRepository {
     const productUids = items.map((it) => it.productId);
     const commUids = [...new Set(items.map((it) => it.commissionPartyId).filter(Boolean) as string[])];
     const trUids = [...new Set(items.flatMap((it) => [it.freightTreasuryId, it.teaTreasuryId]).filter(Boolean) as string[])];
+    const contractorUids = [...new Set(items.map((it) => it.freightContractorId).filter(Boolean) as string[])];
+    const contractors = contractorUids.length
+      ? await tx.party.findMany({ where: { uid: { in: contractorUids }, role: 'CONTRACTOR' }, select: { id: true, uid: true } })
+      : [];
+    const kById = new Map(contractors.map((p) => [p.uid, p.id]));
     const [products, commParties, treasuries] = await Promise.all([
       tx.product.findMany({ where: { uid: { in: productUids } }, select: { id: true, uid: true } }),
       commUids.length
@@ -542,8 +547,13 @@ export class InvoicesRepository {
     const resolved: {
       freight: number; tea: number; commission: number; commissionPartyId: number | null;
       freightTreasuryId: number | null; freightNote: string | null; teaTreasuryId: number | null; teaNote: string | null;
+      freightContractorId: number | null; freightPaid: number;
     }[] = [];
     for (const it of items) {
+      const freightContractorId = it.freightContractorId ? (kById.get(it.freightContractorId) ?? null) : null;
+      if (it.freightContractorId && !freightContractorId) throw new BadRequestException('المقاول غير موجود');
+      // المدفوع للمقاول الآن لا يزيد عن ناولون الصنف.
+      const freightPaid = freightContractorId ? Math.min(Math.max(it.freightPaid ?? 0, 0), it.freight ?? 0) : 0;
       const commQty = it.commissionQty ?? 0;
       const commPrice = it.commissionPrice ?? 0;
       const commission = commQty * commPrice;
@@ -561,9 +571,11 @@ export class InvoicesRepository {
         freightNote, teaNote,
         ...(commissionPartyId ? { commissionParty: { connect: { id: commissionPartyId } } } : {}),
         ...(freightTreasuryId ? { freightTreasury: { connect: { id: freightTreasuryId } } } : {}),
+        ...(freightContractorId ? { freightContractor: { connect: { id: freightContractorId } } } : {}),
+        freightPaid,
         ...(teaTreasuryId ? { teaTreasury: { connect: { id: teaTreasuryId } } } : {}),
       });
-      resolved.push({ freight, tea, commission, commissionPartyId, freightTreasuryId, freightNote, teaTreasuryId, teaNote });
+      resolved.push({ freight, tea, commission, commissionPartyId, freightTreasuryId, freightNote, teaTreasuryId, teaNote, freightContractorId, freightPaid });
     }
     return { create, resolved };
   }
@@ -608,6 +620,7 @@ export class InvoicesRepository {
       items: {
         freight: number; tea: number; commission: number; commissionPartyId: number | null;
         freightTreasuryId: number | null; freightNote: string | null; teaTreasuryId: number | null; teaNote: string | null;
+        freightContractorId?: number | null; freightPaid?: number;
       }[];
       createdById?: number; exchangeRate?: number;
     },
@@ -642,7 +655,14 @@ export class InvoicesRepository {
     // ويُضاف لصافي تكلفة الصنف عبر freight/tea.
     for (const it of items) {
       const fTr = it.freightTreasuryId ?? treasury?.id ?? null;
-      if ((it.freight || 0) > 0 && fTr) {
+      if ((it.freight || 0) > 0 && it.freightContractorId) {
+        // على مقاول: الناولون له على حسابه بدون خزنة، والمدفوع الآن يخرج من الخزنة ويقلّل اللي له.
+        const note = it.freightNote || `ناولون داخلي فاتورة #${no}`;
+        txns.push({ date, type: INVOICE_CONTRACTOR_FREIGHT_TYPE, partyId: it.freightContractorId, credit: it.freight, note, invoiceId });
+        if ((it.freightPaid || 0) > 0 && fTr) {
+          txns.push({ date, type: 'سداد مقاول', partyId: it.freightContractorId, treasuryId: fTr, debit: it.freightPaid!, cashOut: it.freightPaid!, note: `مدفوع مع فاتورة #${no}`, invoiceId });
+        }
+      } else if ((it.freight || 0) > 0 && fTr) {
         // ناولون الفاتورة = ناولون داخلي (بيتجمّع تحت مصاريف خارجية في التقرير)
         txns.push({ date, type: 'ناولون', treasuryId: fTr, cashOut: it.freight, note: it.freightNote || `ناولون داخلي فاتورة #${no}`, invoiceId });
       }

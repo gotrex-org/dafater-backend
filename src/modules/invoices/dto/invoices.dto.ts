@@ -11,6 +11,9 @@ export class InvoiceItemDto {
   @IsOptional() @IsNumber() freight?: number; // ناولون — يُدفع من خزينة مختارة ويُضاف للتكلفة
   @IsOptional() @IsString() freightTreasuryId?: string;
   @IsOptional() @IsString() freightNote?: string;
+  // الناولون على مقاول بدل الخزنة: له على حسابه، والمدفوع منه الآن (اختياري) يخرج من خزنة الناولون.
+  @IsOptional() @IsString() freightContractorId?: string;
+  @IsOptional() @IsNumber() freightPaid?: number;
   @IsOptional() @IsNumber() tea?: number;     // شاي — يُدفع من خزينة مختارة ويُضاف للتكلفة
   @IsOptional() @IsString() teaTreasuryId?: string;
   @IsOptional() @IsString() teaNote?: string;

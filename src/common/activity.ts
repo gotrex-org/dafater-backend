@@ -36,6 +36,9 @@ const SHIPPING_SET = new Set(SHIPPING_TX_TYPES);
 /** نوع حركة بنود الشحن على الفاتورة (رجل منفصلة عن رجل الأصناف). */
 export const INVOICE_CHARGES_TX_TYPE = 'بنود شحن';
 
+/** ناولون صنف الفاتورة على مقاول النوالين الداخلية (له، بدون خزنة). داخل تكلفة الصنف عبر InvoiceItem.freight. */
+export const INVOICE_CONTRACTOR_FREIGHT_TYPE = 'ناولون فاتورة على مقاول';
+
 type Data = Record<string, any>;
 
 async function stampActivity(prisma: PrismaClient, d: Data) {

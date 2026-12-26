@@ -7,6 +7,7 @@ import { LEDGER_TYPES } from '../settlement/settlement-ledger.repository';
 import { computeVehicleProfits, DEAL_FREIGHT_TX_TYPE, FREIGHT_TX_TYPE, SHIP_KIND_LABEL, SHIPPING_EXPENSE_TX_TYPE, shipKindOf } from '../../common/vehicle-profit';
 import { agentRates } from '../../common/agent-rate';
 import { rateAtDate } from '../../common/usd-fifo';
+import { INVOICE_CONTRACTOR_FREIGHT_TYPE } from '../../common/activity';
 
 // حركات المصاريف اللي بتتوزّع على النشاطين في تقريري التجارة والشحن.
 // «ناولون مقاول» = ناولون نقلة عند مقاول النوالين الداخلية: بدون خزنة، فمبلغه في expAmt.
@@ -250,7 +251,12 @@ export class ReportsService {
       },
       _sum: { cashOut: true, cashIn: true },
     });
-    const saleFreight = (saleCashAgg._sum.cashOut || 0) - (saleCashAgg._sum.cashIn || 0);
+    // ناولون صنف البيع على مقاول: مبلغه له على حسابه (credit) بدل الخزنة.
+    const saleContractorAgg = await this.prisma.transaction.aggregate({
+      where: { ...(date ? { date } : {}), type: INVOICE_CONTRACTOR_FREIGHT_TYPE, invoice: { kind: InvoiceKind.SALE, manifests: { none: {} } } },
+      _sum: { credit: true },
+    });
+    const saleFreight = (saleCashAgg._sum.cashOut || 0) - (saleCashAgg._sum.cashIn || 0) + (saleContractorAgg._sum.credit || 0);
     // العمولات: كل عمولات فواتير البيع، وعمولة الفاتورة كلها على الشراء (عمولة البند داخل
     // تكلفة الوحدة)، وعمولة العملية كلها في البيع الخارجي (عمولة البند داخل تكلفتها فوق).
     const saleCommAgg = await this.prisma.transaction.aggregate({
@@ -394,7 +400,11 @@ export class ReportsService {
       where: { type: DEAL_FREIGHT_TX_TYPE, deal: { manifests: { some: {} } }, ...dateWhere },
       _sum: { cashOut: true, cashIn: true },
     });
-    const invoiceFreight = (freightAgg._sum.cashOut || 0) - (freightAgg._sum.cashIn || 0)
+    const contractorFreightAgg = await this.prisma.transaction.aggregate({
+      where: { type: INVOICE_CONTRACTOR_FREIGHT_TYPE, invoice: { kind: InvoiceKind.SALE, fake: false, pending: false, manifests: { some: {} } }, ...dateWhere },
+      _sum: { credit: true },
+    });
+    const invoiceFreight = (freightAgg._sum.cashOut || 0) - (freightAgg._sum.cashIn || 0) + (contractorFreightAgg._sum.credit || 0)
       + (dealFreightAgg._sum.cashOut || 0) - (dealFreightAgg._sum.cashIn || 0);
 
     const trips = await this.prisma.driverTrip.aggregate({
@@ -724,6 +734,7 @@ export class ReportsService {
       'مصروف مخزن': { group: 'WAREHOUSE', name: 'مصاريف مخزن (غير مصنّف)' },
       'ناولون': { group: 'EXTERNAL', name: 'ناولون داخلي' },
       'ناولون مقاول': { group: 'EXTERNAL', name: 'ناولون داخلي' },
+      [INVOICE_CONTRACTOR_FREIGHT_TYPE]: { group: 'EXTERNAL', name: 'ناولون داخلي' },
       'شاي': { group: 'EXTERNAL', name: 'شاي' },
       'driverFreight': { group: 'EXTERNAL', name: 'ناولون خارجي' },
       'ناولون سائق على مورد': { group: 'EXTERNAL', name: 'ناولون خارجي' },
@@ -752,13 +763,13 @@ export class ReportsService {
       // المحمّل على تكلفة الصنف (ناولون وشاي فاتورة الشراء، مصروف البضاعة الموزّع، والناولون
       // الداخلي المربوط بصنف) داخل تكلفة البضاعة — بيظهر لوحده وبره إجمالي المصاريف.
       const loaded = r.freightInvoiceId != null || r.type === 'مصروف بضاعة'
-        || ((r.type === 'ناولون' || r.type === 'شاي') && r.invoice?.kind === InvoiceKind.PURCHASE);
+        || ((r.type === 'ناولون' || r.type === 'شاي' || r.type === INVOICE_CONTRACTOR_FREIGHT_TYPE) && r.invoice?.kind === InvoiceKind.PURCHASE);
       // البند المختار له الأولوية؛ لو مفيش، نرجع لنوع الحركة.
       const g: Group | undefined = loaded ? 'GOODS' : (r.category?.group as 'WAREHOUSE' | 'EXTERNAL' | undefined) ?? fallback?.group;
       const name = r.category?.name ?? fallback?.name;
       if (!g || !name) continue;
       // الناولون على حساب مورد مصروف بدون حركة خزنة، فقيمته في حساب المورد.
-      const amt = r.type === 'ناولون سائق على مورد' || r.type === 'ناولون مقاول'
+      const amt = r.type === 'ناولون سائق على مورد' || r.type === 'ناولون مقاول' || r.type === INVOICE_CONTRACTOR_FREIGHT_TYPE
         ? (Number(r.credit) || 0) - (Number(r.debit) || 0)
         : (Number(r.cashOut) || 0) - (Number(r.cashIn) || 0);
       groups[g].set(name, (groups[g].get(name) ?? 0) + amt);

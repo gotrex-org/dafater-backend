@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { INVOICE_CONTRACTOR_FREIGHT_TYPE } from './activity';
 
 /** نوع حركة الناولون الداخلي على سطر الفاتورة (يُدفع نقداً من خزنة). */
 export const FREIGHT_TX_TYPE = 'ناولون';
@@ -53,8 +54,8 @@ export async function computeVehicleProfits(prisma: PrismaService, where: Prisma
           id: true, uid: true, no: true, kind: true, currency: true,
           _count: { select: { manifests: true } },
           transactions: {
-            where: { type: FREIGHT_TX_TYPE },
-            select: { uid: true, date: true, cashOut: true, cashIn: true, note: true, treasury: { select: { name: true } } },
+            where: { type: { in: [FREIGHT_TX_TYPE, INVOICE_CONTRACTOR_FREIGHT_TYPE] } },
+            select: { uid: true, type: true, date: true, cashOut: true, cashIn: true, credit: true, note: true, party: { select: { name: true } }, treasury: { select: { name: true } } },
             orderBy: [{ date: 'asc' }, { id: 'asc' }],
           },
           charges: {
@@ -171,8 +172,10 @@ export async function computeVehicleProfits(prisma: PrismaService, where: Prisma
     const share = m.invoice ? 1 / Math.max(1, m.invoice._count.manifests) : 0;
     const freightLines = m.invoice?.kind === 'SALE'
       ? m.invoice.transactions.map((t) => ({
-          id: t.uid, date: t.date, amount: ((t.cashOut || 0) - (t.cashIn || 0)) * share,
-          note: t.note, treasury: t.treasury?.name ?? null, invoiceNo: m.invoice!.no,
+          // على مقاول: المبلغ له على حسابه (credit)، ومكان الخزنة اسم المقاول.
+          id: t.uid, date: t.date,
+          amount: (t.type === INVOICE_CONTRACTOR_FREIGHT_TYPE ? t.credit || 0 : (t.cashOut || 0) - (t.cashIn || 0)) * share,
+          note: t.note, treasury: t.type === INVOICE_CONTRACTOR_FREIGHT_TYPE ? t.party?.name ?? null : t.treasury?.name ?? null, invoiceNo: m.invoice!.no,
         }))
       : [];
     // ناولون عملية البيع الخارجي — نفس معاملة فاتورة البيع.

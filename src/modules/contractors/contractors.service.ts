@@ -375,8 +375,9 @@ export class ContractorsService {
   }
 
   async removePayment(txUid: string) {
-    const t = await this.prisma.transaction.findUnique({ where: { uid: txUid }, select: { id: true, type: true } });
+    const t = await this.prisma.transaction.findUnique({ where: { uid: txUid }, select: { id: true, type: true, invoiceId: true } });
     if (!t || t.type !== CONTRACTOR_PAY_TYPE) throw new NotFoundException('الدفعة غير موجودة');
+    if (t.invoiceId) throw new BadRequestException('الدفعة مسجّلة من فاتورة. عدّلها أو احذفها من الفاتورة');
     await this.prisma.transaction.delete({ where: { id: t.id } });
     return { ok: true };
   }

@@ -23,11 +23,13 @@ export function assertCashTreasury(amount: number | null | undefined, treasury: 
 
 // ناولون وشاي البنود بيتدفعوا من خزنة البند، أو من خزنة الفاتورة لو البند من غير خزنة.
 export function assertLineCashTreasury(
-  items: { freight: number; tea: number; freightTreasuryId: number | null; teaTreasuryId: number | null }[],
+  items: { freight: number; tea: number; freightTreasuryId: number | null; teaTreasuryId: number | null; freightContractorId?: number | null; freightPaid?: number }[],
   docTreasury: unknown,
 ) {
   items.forEach((it, i) => {
-    assertCashTreasury(it.freight, it.freightTreasuryId ?? docTreasury, `الصنف رقم ${i + 1}: حددت ناولوناً. اختر الخزنة التي يخرج منها الناولون`);
+    // ناولون على مقاول: الخزنة للجزء المدفوع الآن بس.
+    const freightCash = it.freightContractorId ? it.freightPaid ?? 0 : it.freight;
+    assertCashTreasury(freightCash, it.freightTreasuryId ?? docTreasury, `الصنف رقم ${i + 1}: حددت ناولوناً. اختر الخزنة التي يخرج منها الناولون`);
     assertCashTreasury(it.tea, it.teaTreasuryId ?? docTreasury, `الصنف رقم ${i + 1}: حددت شاياً. اختر الخزنة التي يخرج منها الشاي`);
   });
 }
