@@ -20,6 +20,8 @@ export interface ItemRefInput {
   invoiceId: string;
   productId: string;
   kind?: DocKind;
+  /** كمية معينة من الصنف — بدونها كل الكمية */
+  qty?: number | null;
 }
 
 /** نفس المرجع بالـ ids — واحد بس من invoiceId و dealId. */
@@ -27,6 +29,11 @@ export interface ItemKey {
   invoiceId: number | null;
   dealId: number | null;
   productId: number;
+}
+
+/** المرجع ومعاه كمية الصنف في المستند كله — للتحقق من الكمية المختارة. */
+export interface ResolvedItem extends ItemKey {
+  docQty: number;
 }
 
 /** سطر شراء موحّد من فاتورة أو بيع خارجي. */
@@ -135,7 +142,7 @@ export class SettlementItemsRepository {
   marks(partnerId: number, invoiceIds: number[], dealIds: number[]) {
     return this.prisma.partnerItem.findMany({
       where: { partnerId, OR: [{ invoiceId: { in: invoiceIds } }, { dealId: { in: dealIds } }] },
-      select: { invoiceId: true, dealId: true, productId: true, approved: true },
+      select: { invoiceId: true, dealId: true, productId: true, approved: true, qty: true },
     });
   }
 
@@ -143,7 +150,7 @@ export class SettlementItemsRepository {
    * المراجع بالـ uid → ids، بعد التأكد إن المستند حقيقي والصنف فيه. القيد هنا لأن
    * الـ API مدخل مستقل عن الشاشة.
    */
-  async resolve(refs: ItemRefInput[]): Promise<ItemKey[]> {
+  async resolve(refs: ItemRefInput[]): Promise<ResolvedItem[]> {
     const invRefs = refs.filter((r) => r.kind !== 'deal');
     const dealRefs = refs.filter((r) => r.kind === 'deal');
     const [invLines, dealLines] = await Promise.all([
@@ -152,40 +159,55 @@ export class SettlementItemsRepository {
           product: { uid: { in: invRefs.map((p) => p.productId) }, service: false },
           invoice: { ...PURCHASE, uid: { in: invRefs.map((p) => p.invoiceId) } },
         },
-        select: { invoiceId: true, productId: true, invoice: { select: { uid: true } }, product: { select: { uid: true } } },
+        select: { invoiceId: true, productId: true, qty: true, invoice: { select: { uid: true } }, product: { select: { uid: true } } },
       }),
       this.prisma.dealItem.findMany({
         where: {
           product: { uid: { in: dealRefs.map((p) => p.productId) }, service: false },
           deal: { uid: { in: dealRefs.map((p) => p.invoiceId) } },
         },
-        select: { dealId: true, productId: true, deal: { select: { uid: true } }, product: { select: { uid: true } } },
+        select: { dealId: true, productId: true, qty: true, deal: { select: { uid: true } }, product: { select: { uid: true } } },
       }),
     ]);
-    const inv = new Map(invLines.map((l) => [`${l.invoice.uid}:${l.product.uid}`, l]));
-    const deal = new Map(dealLines.map((l) => [`${l.deal.uid}:${l.product.uid}`, l]));
+    // الصنف ممكن يتكرر في أكتر من سطر في نفس المستند — الكمية بتتجمع
+    const sum = <T extends { qty: number }>(rows: [string, T][]) => {
+      const m = new Map<string, { line: T; qty: number }>();
+      for (const [k, l] of rows) {
+        const cur = m.get(k);
+        if (cur) cur.qty += l.qty; else m.set(k, { line: l, qty: l.qty });
+      }
+      return m;
+    };
+    const inv = sum(invLines.map((l) => [`${l.invoice.uid}:${l.product.uid}`, l]));
+    const deal = sum(dealLines.map((l) => [`${l.deal.uid}:${l.product.uid}`, l]));
     return refs.map((r) => {
       if (r.kind === 'deal') {
-        const l = deal.get(`${r.invoiceId}:${r.productId}`);
-        if (!l) throw new NotFoundException('الصنف غير موجود في عملية البيع الخارجي');
-        return { invoiceId: null, dealId: l.dealId, productId: l.productId };
+        const g = deal.get(`${r.invoiceId}:${r.productId}`);
+        if (!g) throw new NotFoundException('الصنف غير موجود في عملية البيع الخارجي');
+        return { invoiceId: null, dealId: g.line.dealId, productId: g.line.productId, docQty: g.qty };
       }
-      const l = inv.get(`${r.invoiceId}:${r.productId}`);
-      if (!l) throw new NotFoundException('الصنف غير موجود في فاتورة الشراء، أو الفاتورة وهمية');
-      return { invoiceId: l.invoiceId, dealId: null, productId: l.productId };
+      const g = inv.get(`${r.invoiceId}:${r.productId}`);
+      if (!g) throw new NotFoundException('الصنف غير موجود في فاتورة الشراء، أو الفاتورة وهمية');
+      return { invoiceId: g.line.invoiceId, dealId: null, productId: g.line.productId, docQty: g.qty };
     });
   }
 
-  async add(partnerId: number, keys: ItemKey[], approved: boolean) {
+  async add(partnerId: number, keys: (ItemKey & { qty: number | null })[], approved: boolean) {
     const { count } = await this.prisma.partnerItem.createMany({
-      data: keys.map((k) => ({ partnerId, ...k, approved })),
+      data: keys.map((k) => ({ partnerId, invoiceId: k.invoiceId, dealId: k.dealId, productId: k.productId, qty: k.qty, approved })),
       skipDuplicates: true,
     });
     return count;
   }
 
   find(partnerId: number, key: ItemKey) {
-    return this.prisma.partnerItem.findFirst({ where: { partnerId, ...key } });
+    return this.prisma.partnerItem.findFirst({
+      where: { partnerId, invoiceId: key.invoiceId, dealId: key.dealId, productId: key.productId },
+    });
+  }
+
+  setQty(id: number, qty: number | null) {
+    return this.prisma.partnerItem.update({ where: { id }, data: { qty } });
   }
 
   update(id: number, data: { rate: number | null; percent: number | null; approved: boolean }) {

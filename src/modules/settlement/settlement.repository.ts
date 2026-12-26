@@ -353,14 +353,15 @@ export class SettlementRepository {
   async fixedDues(invoiceIds: number[]) {
     if (!invoiceIds.length) return new Map<string, number>();
     const rows = await this.prisma.partnerItem.findMany({
-      where: { invoiceId: { in: invoiceIds }, postingId: { not: null }, postedQty: { gt: 0 }, postedAmount: { not: null } },
-      select: { invoiceId: true, productId: true, postedQty: true, postedAmount: true },
+      where: { invoiceId: { in: invoiceIds }, postingId: { not: null }, postedAmount: { not: null } },
+      select: { invoiceId: true, productId: true, postedAmount: true },
     });
-    // للوحدة: كل اسم بكميته المثبّتة، وأكتر من اسم على نفس الصنف بيتجمعوا
+    // إجمالي المستحق على (الفاتورة، الصنف)، وأكتر من اسم بيتجمعوا. التصفية الثابتة ممكن
+    // تكون على جزء من الكمية بس، فالإجمالي بيتوزّع على كمية الصنف في الفاتورة كلها.
     const out = new Map<string, number>();
     for (const r of rows) {
       const k = `${r.invoiceId}:${r.productId}`;
-      out.set(k, (out.get(k) ?? 0) + r.postedAmount! / r.postedQty!);
+      out.set(k, (out.get(k) ?? 0) + r.postedAmount!);
     }
     return out;
   }

@@ -235,7 +235,8 @@ export class SettlementTrucks {
         .sort((a, b) => b.date.getTime() - a.date.getTime() || b.seq - a.seq)
         .find((l) => l.fx != null && l.bought > EPS);
       const prevPrice = before ? (before.goods * before.fx!) / before.bought : null;
-      const fixedPerUnit = fixed.get(`${inv.id}:${productId}`) ?? 0;
+      // إجمالي التصفية الثابتة على الصنف ÷ كميته في الفاتورة (ممكن تكون على جزء منه بس)
+      const fixedPerUnit = g.qty > EPS ? (fixed.get(`${inv.id}:${productId}`) ?? 0) / g.qty : 0;
 
       let sold = 0;
       const mine = (takes.get(productId) ?? []).filter((t) => t.lot === inv.id);

@@ -7,7 +7,7 @@ import { SettlementViewerGuard } from './settlement-viewer.guard';
 import {
   CreatePartnerDto, CreatePriceListDto, PartnerUpsertDto, SelectInvoicesDto, SelectManifestsDto, ShippingAmountDto,
   SetItemWeekDto, UpdatePartnerVehicleDto, UpdatePriceListDto,
-  CapitalMovementDto, FixedRateDto, PartnerPaymentDto, PostItemsDto, SelectItemsDto,
+  CapitalMovementDto, FixedRateDto, ItemQtyDto, PartnerPaymentDto, PostItemsDto, SelectItemsDto,
 } from './dto/settlement.dto';
 
 /**
@@ -165,6 +165,20 @@ export class SettlementController {
     @Query('kind') kind?: string,
   ) {
     return this.service.removeItem(partnerId, { invoiceId, productId, kind: kind === 'deal' ? 'deal' : 'invoice' }, me);
+  }
+
+  /** الكمية المختارة من الصنف (جزء من المستند أو كله) — للمدير فقط، وقبل الترحيل. */
+  @Put(':partnerId/items/:invoiceId/:productId/qty')
+  @AdminOnly()
+  setItemQty(
+    @Param('partnerId') partnerId: string,
+    @Param('invoiceId') invoiceId: string,
+    @Param('productId') productId: string,
+    @Body() dto: ItemQtyDto,
+    @CurrentUser() me: Requester,
+    @Query('kind') kind?: string,
+  ) {
+    return this.service.setItemQty(partnerId, { invoiceId, productId, kind: kind === 'deal' ? 'deal' : 'invoice' }, dto.qty, me);
   }
 
   /** كتابة المبلغ للوحدة أو النسبة على صنف مختار — وهي الموافقة عليه. */

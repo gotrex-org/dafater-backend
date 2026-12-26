@@ -223,6 +223,7 @@ model Party {
   returns          Return[]
   discounts        Discount[]
   itemCommissions  InvoiceItem[] @relation("ItemCommission")
+  itemFreightContractors InvoiceItem[] @relation("ItemFreightContractor")
   dealItemCommissions DealItem[] @relation("DealItemCommission")
   discountSchedules DiscountSchedule[]
   dealsAsClient    Deal[]   @relation("DealClient")
@@ -619,6 +620,11 @@ model InvoiceItem {
   freightTreasury   TreasuryAccount? @relation("ItemFreightTreasury", fields: [freightTreasuryId], references: [id], onDelete: SetNull)
   freightTreasuryId Int?
   freightNote       String?
+  // الناولون على مقاول النوالين الداخلية بدل الخزنة: له على حسابه («ناولون على مقاول»). المدفوع منه
+  // الآن (freightPaid) يخرج من خزنة الناولون كـ«سداد مقاول»، والباقي يفضل على حسابه.
+  freightContractor   Party? @relation("ItemFreightContractor", fields: [freightContractorId], references: [id], onDelete: SetNull)
+  freightContractorId Int?
+  freightPaid         Float  @default(0)
   teaTreasury   TreasuryAccount? @relation("ItemTeaTreasury", fields: [teaTreasuryId], references: [id], onDelete: SetNull)
   teaTreasuryId Int?
   teaNote       String?
@@ -633,6 +639,7 @@ model InvoiceItem {
   // موجودين في الداتابيز من migration خزن الناولون والشاي — مكتوبين هنا عشان
   // الـ schema تطابق الواقع (زي @@index([hidden]) في Invoice).
   @@index([freightTreasuryId])
+  @@index([freightContractorId])
   @@index([teaTreasuryId])
 }
 
@@ -1456,6 +1463,9 @@ model PartnerItem {
   dealId    Int?
   product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
   productId Int
+  // كمية معينة من الصنف في المستند (مش شرط كله). null = كل الكمية، وأكبر من المستند = المستند كله.
+  // القيمة = متوسط سعر الصنف في المستند × الكمية دي.
+  qty       Float?
   // واحد بس من الاتنين (كتابة واحد بتمسح التاني)
   rate      Float?
   percent   Float?

@@ -48,6 +48,13 @@ export class ItemRefDto {
   @IsString() productId: string;
   /** 'deal' = الصنف من بيع خارجي، وبدونه من فاتورة شراء */
   @IsOptional() @IsIn(['invoice', 'deal']) kind?: 'invoice' | 'deal';
+  /** كمية معينة من الصنف في المستند — بدونها كل الكمية */
+  @IsOptional() @IsNumber() @Min(0) qty?: number;
+}
+
+/** تعديل الكمية المختارة من الصنف — null أو بدون = كل الكمية. للمالك فقط، وقبل الترحيل. */
+export class ItemQtyDto {
+  @IsOptional() @IsNumber() @Min(0) qty?: number | null;
 }
 
 /** أصناف من فواتير الشراء للتصفية الثابتة — (فاتورة، صنف). */
