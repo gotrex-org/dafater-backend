@@ -125,7 +125,7 @@ export class ManifestsService {
         select: {
           uid: true, date: true, type: true, note: true, credit: true, debit: true,
           treasury: { select: { name: true } },
-          manifest: { select: { uid: true, no: true, vehicleNo: true, trailerNo: true, vehicleLabel: true, clientName: true } },
+          manifest: { select: { uid: true, no: true, vehicleNo: true, trailerNo: true, vehicleLabel: true, clientName: true, items: { select: { name: true, qty: true } } } },
         },
         orderBy: [{ date: 'asc' }, { id: 'asc' }],
       }),
