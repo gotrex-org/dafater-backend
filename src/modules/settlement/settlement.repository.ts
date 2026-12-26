@@ -347,6 +347,33 @@ export class SettlementRepository {
   }
 
   /**
+   * مستحق التصفية الثابتة المرحّل على (فاتورة شراء، صنف) — من أي اسم. التصفية برأس المال
+   * بتحسب ربح العربية بعده، حتى لو الترحيل اتعمل بعد البيع. قبل الترحيل مالوش أثر.
+   */
+  async fixedDues(invoiceIds: number[]) {
+    if (!invoiceIds.length) return new Map<string, number>();
+    const rows = await this.prisma.partnerItem.findMany({
+      where: { invoiceId: { in: invoiceIds }, postingId: { not: null }, postedQty: { gt: 0 }, postedAmount: { not: null } },
+      select: { invoiceId: true, productId: true, postedQty: true, postedAmount: true },
+    });
+    // للوحدة: كل اسم بكميته المثبّتة، وأكتر من اسم على نفس الصنف بيتجمعوا
+    const out = new Map<string, number>();
+    for (const r of rows) {
+      const k = `${r.invoiceId}:${r.productId}`;
+      out.set(k, (out.get(k) ?? 0) + r.postedAmount! / r.postedQty!);
+    }
+    return out;
+  }
+
+  /** أسماء التصفية برأس المال اللي عندها عربيات — حسابها بيتبني تاني بعد ترحيل التصفية الثابتة. */
+  capitalPartnersWithTrucks() {
+    return this.prisma.partner.findMany({
+      where: { shareBasis: 'CAPITAL', trucks: { some: {} } },
+      select: { uid: true },
+    });
+  }
+
+  /**
    * كل حركة الأصناف دي على كل المخازن — مدخل صرف الـ FIFO (truck-fifo.ts).
    * الفواتير الوهمية بره. الإعارة بالصافي (اللي اتعار − اللي رجع) في تاريخها.
    */

@@ -26,6 +26,8 @@ export interface TruckProduct {
   /** سعر نفس الصنف في فاتورة الشراء اللي قبلها (من أي مورد) — لفرق الأسعار */
   prevPrice: number | null;
   prevInvoiceNo: string | null;
+  /** مستحق التصفية الثابتة للوحدة على الصنف في الفاتورة دي — بيتخصم من الربح */
+  fixedPerUnit: number;
 }
 
 /** جزء من سطر بيع اتصرف من العربية. */
@@ -40,6 +42,8 @@ export interface TruckSale {
   unitPrice: number | null;
   revenue: number | null;
   cost: number | null;
+  /** مستحق التصفية الثابتة المرحّل على الكمية دي (اسم تاني على نفس الصنف) */
+  fixedDue: number;
   opExpense: number;
   profit: number | null;
   /** باقي السطر اتصرف من عربية تانية بسعر مختلف */
@@ -55,7 +59,8 @@ export class SettlementTrucks {
   /**
    * العربيات المختارة للاسم بحسابها. كل بيعة بتصرف من أقدم بضاعة الأول (truck-fifo)،
    * فاللي اتصرف من العربية:
-   *   الربح = البيع − سعر الشراء في العربية − مصروف التشغيل × الكمية
+   *   الربح = البيع − سعر الشراء في العربية − مستحق التصفية الثابتة − مصروف التشغيل × الكمية
+   * (مستحق التصفية الثابتة المرحّل على نفس الصنف من نفس الفاتورة، حتى لو اترحّل بعد البيع)
    *   النسبة = رأس ماله وقت شراء العربية ÷ تمن بضاعتها × 100، بحد أقصى 100%
    *   النصيب = الربح × النسبة — بيدخل حسابه مع كل فاتورة بيع في تاريخها.
    * اللي لسه في المخزن مالوش ربح لحد ما يتباع.
@@ -66,16 +71,17 @@ export class SettlementTrucks {
 
     const productIds = [...new Set(trucks.flatMap((t) => t.invoice.items
       .filter((it) => !it.product.service).map((it) => it.product.id)))];
-    const [flows, selectedSales] = await Promise.all([
+    const [flows, selectedSales, fixed] = await Promise.all([
       productIds.length ? this.repo.productFlows(productIds) : Promise.resolve(null),
       this.repo.saleInvoices(null, partner.id, true).then((rows) => new Set(rows.map((r) => r.id))),
+      this.repo.fixedDues(trucks.map((t) => t.invoice.id)),
     ]);
-    if (!flows) return trucks.map((t) => this.build(t, partner, moves, new Map(), new Map(), new Map(), selectedSales));
+    if (!flows) return trucks.map((t) => this.build(t, partner, moves, new Map(), new Map(), new Map(), selectedSales, fixed));
 
     const needsFx = flows.items.some((i) => i.invoice.kind === 'PURCHASE' && i.invoice.currency === 'USD');
     const fifo = needsFx ? await this.balances.usdFifo() : null;
     const { lots, takes, remaining } = this.walk(flows, fifo);
-    return trucks.map((t) => this.build(t, partner, moves, lots, takes, remaining, selectedSales, flows));
+    return trucks.map((t) => this.build(t, partner, moves, lots, takes, remaining, selectedSales, fixed, flows));
   }
 
   /** سعر صرف فاتورة الشراء: الجنيه 1، والدولار من دورة الدولار لو اتسعّرت كلها. */
@@ -184,6 +190,7 @@ export class SettlementTrucks {
     takes: ReturnType<SettlementTrucks['walk']>['takes'],
     remaining: Map<string, number>,
     selectedSales: Set<number>,
+    fixed: Map<string, number>,
     flows?: Flows,
   ) {
     const inv = truck.invoice;
@@ -228,6 +235,7 @@ export class SettlementTrucks {
         .sort((a, b) => b.date.getTime() - a.date.getTime() || b.seq - a.seq)
         .find((l) => l.fx != null && l.bought > EPS);
       const prevPrice = before ? (before.goods * before.fx!) / before.bought : null;
+      const fixedPerUnit = fixed.get(`${inv.id}:${productId}`) ?? 0;
 
       let sold = 0;
       const mine = (takes.get(productId) ?? []).filter((t) => t.lot === inv.id);
@@ -242,6 +250,7 @@ export class SettlementTrucks {
         const opExpense = t.qty * (partner.cartonExpense || 0);
         const revenue = salePrice == null ? null : t.qty * salePrice;
         const cost = unitPrice == null ? null : t.qty * unitPrice;
+        const fixedDue = t.qty * fixedPerUnit;
         // باقي نفس السطر من دفعة تانية بسعر مختلف
         const rest = others.filter((o) => o.saleItemId === t.saleItemId);
         let splitNote: string | null = null;
@@ -264,14 +273,15 @@ export class SettlementTrucks {
           unitPrice: unitPrice == null ? null : r2(unitPrice),
           revenue: revenue == null ? null : r2(revenue),
           cost: cost == null ? null : r2(cost),
+          fixedDue: r2(fixedDue),
           opExpense: r2(opExpense),
-          profit: revenue == null || cost == null ? null : r2(revenue - cost - opExpense),
+          profit: revenue == null || cost == null ? null : r2(revenue - cost - fixedDue - opExpense),
           splitNote,
           countedElsewhere: selectedSales.has(s.invoice.id),
         });
         raw.push({
           saleId: s.invoice.id, uid: s.invoice.uid, no: s.invoice.no, date: s.invoice.date,
-          profit: revenue == null || cost == null ? null : revenue - cost - opExpense,
+          profit: revenue == null || cost == null ? null : revenue - cost - fixedDue - opExpense,
           countedElsewhere: selectedSales.has(s.invoice.id),
         });
       }
@@ -288,6 +298,7 @@ export class SettlementTrucks {
         left: r2(left),
         prevPrice: prevPrice == null ? null : r2(prevPrice),
         prevInvoiceNo: before?.no ?? null,
+        fixedPerUnit: r2(fixedPerUnit),
       });
     }
 

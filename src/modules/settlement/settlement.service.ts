@@ -1103,6 +1103,7 @@ export class SettlementService {
       readyShip.map((v) => ({ id: v.rowId, amount: r2(v.rawAmount) })),
     );
     await this.syncLedger(partner);
+    if (ready.length) await this.syncCapitalAfterFixed();
     const amount = ready.reduce((s, v) => s + v.rawAmount, 0) + readyShip.reduce((s, v) => s + v.rawAmount, 0);
     return { ok: true, id: posting.uid, no: posting.no, count: ready.length + readyShip.length, amount: r2(amount) };
   }
@@ -1113,7 +1114,18 @@ export class SettlementService {
     const posting = await this.items.postingByUid(partner.id, postingUid);
     await this.items.deletePosting(posting.id);
     await this.syncLedger(partner);
+    await this.syncCapitalAfterFixed();
     return { ok: true };
+  }
+
+  /**
+   * مستحق التصفية الثابتة المرحّل بيتخصم من ربح عربيات التصفية برأس المال على نفس الصنف
+   * (settlement-trucks)، فحساباتهم بتتبني تاني بعد الترحيل أو حذفه.
+   */
+  private async syncCapitalAfterFixed() {
+    for (const p of await this.repo.capitalPartnersWithTrucks()) {
+      await this.syncLedger(await this.repo.partnerByUid(p.uid));
+    }
   }
 
   /**
