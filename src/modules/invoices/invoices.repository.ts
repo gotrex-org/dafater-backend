@@ -7,6 +7,7 @@ import { INVOICE_CHARGES_TX_TYPE } from '../../common/activity';
 import { assertCashCurrency, assertCashTreasury, assertLineCashTreasury } from '../../common/currency-guard';
 import { CreateInvoiceDto, UpdateInvoiceDto, CommissionDto } from './dto/invoices.dto';
 import { assertSaleStock } from '../../common/stock';
+import { assertInvoiceDependents } from '../../common/invoice-dependents';
 
 // قفل لكل مخزن طول الـ transaction: فاتورتين بيع على نفس المخزن في نفس اللحظة
 // بيستنوا بعض، فما يبيعوش نفس الرصيد مرتين. المفتاح الأول ثابت عشان ما يتقاطعش مع أقفال تانية.
@@ -134,7 +135,7 @@ export class InvoicesRepository {
         where: { uid: id },
         select: {
           id: true, kind: true, no: true, commissionAmount: true, commissionTo: true, paid: true, treasuryId: true, partyId: true,
-          fake: true, pending: true, warehouseId: true, items: { select: { productId: true, qty: true } },
+          fake: true, pending: true, warehouseId: true, items: { select: { productId: true, qty: true, price: true } },
         },
       });
       const { id: invId, kind, no } = existing;
@@ -142,6 +143,32 @@ export class InvoicesRepository {
       // المعلقة بتفضل معلقة لحد الترحيل (pending: false). الفاتورة المرحّلة ما بترجعش معلقة.
       const pending = isSale && !dto.fake && existing.pending && (dto.pending ?? true);
       const effective = !dto.fake && !pending;
+
+      // المرتجع والتصفية المرحّلة ونقلات المقاول والناولون الداخلي والبضاعة المصروفة مبنية
+      // على الفاتورة: التعديل الذي يجعلها غير صحيحة ممنوع.
+      const [nextParty, nextWarehouse, nextProducts] = await Promise.all([
+        tx.party.findUniqueOrThrow({ where: { uid: dto.partyId }, select: { id: true } }),
+        tx.warehouse.findUniqueOrThrow({ where: { uid: dto.warehouseId }, select: { id: true } }),
+        tx.product.findMany({ where: { uid: { in: dto.items.map((it) => it.productId) } }, select: { id: true, uid: true } }),
+      ]);
+      const pidOf = new Map(nextProducts.map((p) => [p.uid, p.id]));
+      await assertInvoiceDependents(
+        tx,
+        { id: invId, kind, partyId: existing.partyId, warehouseId: existing.warehouseId, effective: !existing.fake && !existing.pending, items: existing.items },
+        {
+          partyId: nextParty.id, warehouseId: nextWarehouse.id, effective,
+          items: dto.items.filter((it) => pidOf.has(it.productId)).map((it) => ({ productId: pidOf.get(it.productId)!, qty: it.qty, price: it.price })),
+        },
+      );
+
+      // عمولة الفاتورة على صاحبها بالحساب نفسه، لا بالاسم: تغيير اسمه لا يضيّعها.
+      const commissionPartyId = existing.commissionAmount
+        ? (await tx.transaction.findFirst({
+          where: { invoiceId: invId, type: 'commission', credit: existing.commissionAmount, note: `عمولة فاتورة #${no}` },
+          orderBy: { id: 'desc' },
+          select: { partyId: true },
+        }))?.partyId ?? null
+        : null;
 
       // نمسح كل الحركات ونعيد بناء عمولات البنود من buildTxns، بس نحفظ عمولة الفاتورة (اللي
       // اتسجّلت من شاشة التفاصيل updateCommission) ونعيد ترحيلها بعدين — قبل كده كانت بتتمسح.
@@ -203,7 +230,9 @@ export class InvoicesRepository {
 
       // إعادة ترحيل عمولة الفاتورة المحفوظة (لو موجودة) — لأن deleteMany مسحت صفها فوق.
       if (effective && existing.commissionAmount && existing.commissionAmount > 0 && existing.commissionTo) {
-        const cp = await tx.party.findFirst({ where: { name: existing.commissionTo }, select: { id: true } });
+        const cp = commissionPartyId
+          ? { id: commissionPartyId }
+          : await tx.party.findFirst({ where: { name: existing.commissionTo }, select: { id: true } });
         if (cp) {
           await tx.transaction.create({
             data: { date, type: 'commission', partyId: cp.id, credit: existing.commissionAmount, note: `عمولة فاتورة #${no}`, invoiceId: invId },
@@ -420,6 +449,23 @@ export class InvoicesRepository {
 
   findByUid(id: string) {
     return this.prisma.invoice.findUnique({ where: { uid: id }, select: { id: true } });
+  }
+
+  /** حذف الفاتورة ممنوع لو عليها مرتجع أو صنف مرحّل في التصفية أو بضاعة شراء اتصرفت. */
+  async assertRemovable(id: number) {
+    const inv = await this.prisma.invoice.findUniqueOrThrow({
+      where: { id },
+      select: { id: true, kind: true, partyId: true, warehouseId: true, fake: true, pending: true, items: { select: { productId: true, qty: true, price: true } } },
+    });
+    await this.prisma.$transaction((tx) => assertInvoiceDependents(
+      tx,
+      { id: inv.id, kind: inv.kind, partyId: inv.partyId, warehouseId: inv.warehouseId, effective: !inv.fake && !inv.pending, items: inv.items },
+      null,
+    ));
+  }
+
+  partyIdOf(uid: string) {
+    return this.prisma.invoice.findUnique({ where: { uid }, select: { id: true, partyId: true } });
   }
 
   countRelatedTransactions(id: number) {

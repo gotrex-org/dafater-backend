@@ -144,18 +144,21 @@ export class DiscountsRepository {
     // Resolve the discount value: cash amount, cartons×price, or % of this month's purchases.
     const base = await this.prisma.party.findUniqueOrThrow({ where: { uid: dto.partyId }, select: { id: true, role: true } });
     let amount = dto.amount ?? 0;
+    let period: { percent: number; periodFrom: Date; periodTo: Date } | null = null;
     if (dto.percent && dto.percent > 0) {
-      const now = new Date();
-      const from = new Date(now.getFullYear(), now.getMonth(), 1);
-      const to = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+      // مشتريات شهر تاريخ الخصم، لا الشهر الحالي.
+      const on = new Date(dto.date);
+      const from = new Date(on.getFullYear(), on.getMonth(), 1);
+      const to = new Date(on.getFullYear(), on.getMonth() + 1, 1);
       amount = ((await this.goodsVolume(base.id, from, to, base.role)) * dto.percent) / 100;
+      period = { percent: dto.percent, periodFrom: from, periodTo: to };
     } else if (dto.cartons && dto.cartons > 0) {
       amount = dto.cartons * (dto.cartonPrice ?? 0);
     }
     return this.prisma.$transaction(async (tx) => {
       const party = await tx.party.findUniqueOrThrow({ where: { uid: dto.partyId }, select: { id: true, name: true, role: true } });
       const discount = await tx.discount.create({
-        data: { date: new Date(dto.date), partyId: party.id, amount, note: dto.note ?? null },
+        data: { date: new Date(dto.date), partyId: party.id, amount, note: dto.note ?? null, ...(period ?? {}) },
       });
       // Supplier discount reduces what we owe them (debit); a client/other discount reduces
       // what they owe us (credit).

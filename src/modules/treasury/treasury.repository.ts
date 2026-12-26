@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { paginate, pageParams, buildPage } from '../../common/pagination';
@@ -148,7 +148,14 @@ export class TreasuryRepository {
     return this.prisma.treasuryAccount.create({ data: dto });
   }
 
-  update(id: string, dto: TreasuryDto) {
+  async update(id: string, dto: TreasuryDto) {
+    // كل حركات الخزنة مسجّلة بعملتها: تغيير العملة بعد أول حركة يقلب معنى كل المبالغ.
+    if ((dto as any).currency) {
+      const cur = await this.prisma.treasuryAccount.findUniqueOrThrow({ where: { uid: id }, select: { id: true, currency: true } });
+      if (cur.currency !== (dto as any).currency && (await this.countRelatedTransactions(cur.id)) > 0) {
+        throw new BadRequestException('لا يمكن تغيير عملة خزنة عليها حركات. أنشئ خزنة جديدة بالعملة المطلوبة');
+      }
+    }
     return this.prisma.treasuryAccount.update({ where: { uid: id }, data: dto });
   }
 

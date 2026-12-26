@@ -236,7 +236,7 @@ export class BalancesRepository {
         select: { qty: true, return: { select: { kind: true, date: true } } },
       }),
       this.prisma.adjustment.findMany({ where: { productId }, select: { qty: true, date: true } }),
-      this.prisma.loan.findMany({ where: { productId }, select: { qty: true, returnedQty: true, date: true } }),
+      this.prisma.loan.findMany({ where: { productId }, select: { qty: true, returnedQty: true, date: true, returnDate: true, returns: { where: { returnType: 'GOODS' }, select: { qty: true, date: true } } } }),
     ]);
     const events: { at: Date; qty: number; saleItemId?: number; purchaseInvoiceId?: number; free?: boolean }[] = [];
     for (const it of items) {
@@ -245,7 +245,14 @@ export class BalancesRepository {
     }
     for (const it of returns) events.push({ at: it.return.date, qty: it.return.kind === 'SALE' ? it.qty : -it.qty });
     for (const a of adjustments) events.push({ at: a.date, qty: a.qty });
-    for (const l of loans) events.push({ at: l.date, qty: (l.returnedQty ?? 0) - l.qty });
+    // السلفة تخرج بتاريخها، والبضاعة الراجعة بتاريخ كل رد (القديم بدون تفاصيل بتاريخ رجوعه).
+    for (const l of loans) {
+      events.push({ at: l.date, qty: -l.qty });
+      let detailed = 0;
+      for (const r of l.returns) { detailed += r.qty; events.push({ at: r.date, qty: r.qty }); }
+      const legacy = (l.returnedQty ?? 0) - detailed;
+      if (legacy > 1e-9) events.push({ at: l.returnDate ?? l.date, qty: legacy });
+    }
     events.sort((a, b) => a.at.getTime() - b.at.getTime() || b.qty - a.qty);
 
     const lines = new Map<number, { qty: number; cost: number; pendingQty: number }>();

@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { ArrayMinSize, IsArray, IsDateString, IsNumber, IsOptional, IsPositive, IsString, MinLength, ValidateNested } from 'class-validator';
+import { ArrayMinSize, IsArray, IsDateString, IsNumber, IsOptional, IsPositive, IsString, Min, MinLength, ValidateNested } from 'class-validator';
 
 export class ContractorDto {
   @IsString() @MinLength(1) name: string;
@@ -24,7 +24,8 @@ export class ContractorLoadDto {
 export class ContractorTripDto {
   @IsDateString() date: string;
   @IsString() @MinLength(1) name: string;
-  @IsNumber() @IsPositive() amount: number;
+  // الناولون اختياري: نقلة بدون مبلغ تتسجّل بحمولتها، والمبلغ يتكتب بعدين من تعديل النقلة.
+  @IsOptional() @IsNumber() @Min(0) amount?: number;
   @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => ContractorLoadDto)
   loads: ContractorLoadDto[];
   @IsOptional() @IsString() note?: string;
@@ -34,7 +35,7 @@ export class ContractorTripDto {
 export class UpdateContractorTripDto {
   @IsOptional() @IsDateString() date?: string;
   @IsOptional() @IsString() @MinLength(1) name?: string;
-  @IsOptional() @IsNumber() @IsPositive() amount?: number;
+  @IsOptional() @IsNumber() @Min(0) amount?: number;
   @IsOptional() @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => ContractorLoadDto)
   loads?: ContractorLoadDto[];
   @IsOptional() @IsString() note?: string;

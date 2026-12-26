@@ -275,7 +275,16 @@ export class PartiesService {
         throw new BadRequestException(`لا يمكن أرشفة «${party.name}» لأن ${balance > 0 ? 'عليه' : 'له'} رصيد. سوِّ الرصيد أولاً`);
       }
     }
-    return this.repo.update(id, dto);
+    const party = await this.repo.findRawByUid(id);
+    // كل حركات الحساب مسجّلة بعملته: تغيير العملة بعد أول حركة يقلب معنى كل المبالغ.
+    if ((dto as any).currency && (dto as any).currency !== party.currency && (await this.repo.countRelated(party.id)) > 0) {
+      throw new BadRequestException('لا يمكن تغيير عملة حساب عليه حركات. أنشئ حساباً جديداً بالعملة المطلوبة');
+    }
+    const updated = await this.repo.update(id, dto);
+    // كشف العربية ورحلة السائق والعمولة مربوطين باسم الحساب كنص: تغيير الاسم يتنقل لهم.
+    const newName = (dto as any).name?.trim();
+    if (newName && newName !== party.name) await this.repo.renameReferences(party.name, newName);
+    return updated;
   }
   getDirectSaleParty() { return this.repo.findOrCreateDirectSaleParty(); }
 

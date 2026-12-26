@@ -270,3 +270,32 @@ export async function propagateManifestEdit(prisma: PrismaService, manifestId: n
     data: { partyId: newParty.id },
   });
 }
+
+/**
+ * تغيير عميل الفاتورة أو البيع الخارجي: كشوف العربيات المكتوب عليها اسم العميل القديم تأخذ
+ * الجديد (ومعها رحلاتها وحركات العطلة وفرق الوزن ومصاريف العربية، عبر propagateManifestEdit)،
+ * والرحلة المربوطة بالمستند مباشرة بدون كشف تنتقل هي وحركاتها.
+ */
+export async function propagateDocParty(prisma: PrismaService, doc: { invoiceId?: number; dealId?: number }, oldPartyId: number, newPartyId: number) {
+  const [oldParty, newParty] = await Promise.all([
+    prisma.party.findUnique({ where: { id: oldPartyId }, select: { id: true, name: true } }),
+    prisma.party.findUnique({ where: { id: newPartyId }, select: { id: true, name: true } }),
+  ]);
+  if (!oldParty || !newParty) return;
+  const where = doc.invoiceId != null ? { invoiceId: doc.invoiceId } : { dealId: doc.dealId };
+
+  const manifests = await prisma.manifest.findMany({ where, select: { id: true, invoiceId: true, dealId: true, clientName: true } });
+  for (const m of manifests) {
+    if (norm(m.clientName) !== norm(oldParty.name)) continue;
+    await prisma.manifest.update({ where: { id: m.id }, data: { clientName: newParty.name } });
+    await propagateManifestEdit(prisma, m.id, { invoiceId: m.invoiceId, dealId: m.dealId, clientName: m.clientName });
+  }
+
+  const trips = await prisma.driverTrip.findMany({ where, select: { id: true, partyId: true, delayTxId: true, weightDiffTxId: true } });
+  for (const t of trips) {
+    if (t.partyId != null && t.partyId !== oldParty.id) continue;
+    await prisma.driverTrip.update({ where: { id: t.id }, data: { partyId: newParty.id, clientName: newParty.name } });
+    const ids = [t.delayTxId, t.weightDiffTxId].filter((x): x is number => x != null);
+    if (ids.length) await prisma.transaction.updateMany({ where: { id: { in: ids }, partyId: oldParty.id }, data: { partyId: newParty.id } });
+  }
+}

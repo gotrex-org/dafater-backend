@@ -138,4 +138,12 @@ export class PartiesRepository {
   update(id: string, dto: UpdatePartyDto) {
     return this.prisma.party.update({ where: { uid: id }, data: dto });
   }
+
+  async renameReferences(oldName: string, newName: string) {
+    await this.prisma.$transaction([
+      this.prisma.manifest.updateMany({ where: { clientName: oldName }, data: { clientName: newName } }),
+      this.prisma.driverTrip.updateMany({ where: { clientName: oldName }, data: { clientName: newName } }),
+      this.prisma.invoice.updateMany({ where: { commissionTo: oldName }, data: { commissionTo: newName } }),
+    ]);
+  }
 }

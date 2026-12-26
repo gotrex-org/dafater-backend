@@ -217,7 +217,17 @@ export class DriverTripsService {
   }
 
   async update(uid: string, dto: UpdateDriverTripDto) {
-    await this.findOne(uid);
+    const before = await this.findOne(uid) as any;
+
+    // الناولون المتفق عليه لا ينزل عن المدفوع للسائق فعلاً.
+    if (dto.agreedFreight !== undefined) {
+      const paid = (before.payments ?? [])
+        .filter((p: any) => (p.paymentType ?? 'freight') === 'freight')
+        .reduce((s: number, p: any) => s + (Number(p.amount) || 0), 0);
+      if (dto.agreedFreight + 0.005 < paid) {
+        throw new BadRequestException(`المدفوع للسائق ${paid.toLocaleString('en-US')} أكبر من الناولون الجديد. احذف الدفعة الزائدة أولاً`);
+      }
+    }
 
     // ربط/فك ربط بكشف عربية. الكشف اللي عربيته من مكتب العميل مالوش رحلة سائق
     // عندنا، فبنمنع الربط بدل ما يحصل بالغلط ويفضل معلّق.
@@ -270,6 +280,17 @@ export class DriverTripsService {
       await autoPairTrip(this.prisma, updated.id);
       const touchesDriver = ['driverName', 'vehicleNo', 'vehicleLabel', 'trailerNo'].some((k) => (dto as any)[k] !== undefined);
       if (touchesDriver) await copyTripToManifest(this.prisma, updated.id);
+    }
+
+    // عميل جديد على الرحلة: العطلة وفرق الوزن ينتقلوا لحسابه.
+    if (partyId && partyId !== before.partyId) {
+      const ids = [before.delayTxId, before.weightDiffTxId].filter((x: any): x is number => x != null);
+      if (ids.length) await this.prisma.transaction.updateMany({ where: { id: { in: ids } }, data: { partyId } });
+    }
+    // تاريخ قيام جديد لرحلة وصلت: العطلة تتحسب من جديد بنفس تاريخ الوصول وفرق الوزن.
+    const departed = dto.departureDate !== undefined && new Date(dto.departureDate).getTime() !== new Date(before.departureDate).getTime();
+    if (departed && before.arrivalDate) {
+      return this.setArrival(uid, { arrivalDate: new Date(before.arrivalDate).toISOString(), weightDiffAmount: before.weightDiffAmount } as SetArrivalDto);
     }
     return updated;
   }

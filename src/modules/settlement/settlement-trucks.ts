@@ -148,10 +148,16 @@ export class SettlementTrucks {
       if (a.qty > 0) push(ins, a.productId, { at: a.date, seq: a.id, qty: a.qty, lot: null });
       else if (a.qty < 0) push(outs, a.productId, { at: a.date, seq: a.id, qty: -a.qty, saleItemId: null });
     }
+    // السلفة تخرج بتاريخها، والبضاعة الراجعة تدخل بتاريخ كل رد.
     for (const l of flows.loans) {
-      const net = l.qty - (l.returnedQty ?? 0);
-      if (net > 0) push(outs, l.productId, { at: l.date, seq: l.id, qty: net, saleItemId: null });
-      else if (net < 0) push(ins, l.productId, { at: l.date, seq: l.id, qty: -net, lot: null });
+      if (l.qty > 0) push(outs, l.productId, { at: l.date, seq: l.id, qty: l.qty, saleItemId: null });
+      let detailed = 0;
+      for (const r of l.returns ?? []) {
+        detailed += r.qty;
+        if (r.qty > 0) push(ins, l.productId, { at: r.date, seq: l.id, qty: r.qty, lot: null });
+      }
+      const legacy = (l.returnedQty ?? 0) - detailed;
+      if (legacy > 1e-9) push(ins, l.productId, { at: l.returnDate ?? l.date, seq: l.id, qty: legacy, lot: null });
     }
 
     const takes = new Map<number, { saleItemId: number; lot: number | null; qty: number }[]>();

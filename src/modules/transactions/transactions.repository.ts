@@ -133,6 +133,8 @@ export class TransactionsRepository {
       if (origCredit > 0) data.credit = amt;
       if (origCashIn > 0) data.cashIn = origCredit > 0 ? (amt / origCredit) * origCashIn : amt;
       if (origCashOut > 0) data.cashOut = origDebit > 0 ? (amt / origDebit) * origCashOut : amt;
+      // رجل «مصروف» في تسوية العهدة كمصروف: المبلغ في expAmt فقط.
+      if (!origDebit && !origCredit && !origCashIn && !origCashOut && Number(txn.expAmt) > 0) data.expAmt = amt;
 
       // A treasury→treasury transfer is a single row: the "from" side is cashOut/cashIn on
       // `treasury`, the "to" side is cashIn2/cashOut2 on `treasury2`. Editing the amount must

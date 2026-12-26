@@ -5,7 +5,8 @@ import { EntryType, PostEntryDto, ResolveDto, UpdateTransactionDto } from './dto
 import { TransactionsRepository } from './transactions.repository';
 import { assertCashCurrency } from '../../common/currency-guard';
 import { normalizeAr } from '../settlement/settlement-items.repository';
-import { requireAgentRate } from '../../common/agent-rate';
+import { repriceAgentRows, requireAgentRate } from '../../common/agent-rate';
+import { txnOwner } from '../../common/txn-owner';
 import { backdateNote } from '../../common/local-day';
 import { SHIP_KIND_LABEL, SHIPPING_EXPENSE_TX_TYPE } from '../../common/vehicle-profit';
 
@@ -415,6 +416,34 @@ export class TransactionsService {
     this.requireTreasuryAllowed(before.treasury?.uid, user);
     this.requireTreasuryAllowed(before.treasury2?.uid, user);
     if (dto.treasuryId) this.requireTreasuryAllowed(dto.treasuryId, user);
+
+    const amountOf = (t: any) => Number(t.debit) || Number(t.credit) || Number(t.cashIn) || Number(t.cashOut) || Number(t.expAmt) || 0;
+    const day = (d: Date | string) => new Date(d).toISOString().slice(0, 10);
+    const amountChanged = dto.amount !== undefined && dto.amount > 0 && Math.abs(dto.amount - amountOf(before)) > 0.0001;
+    const dateChanged = dto.date !== undefined && day(dto.date) !== day(before.date);
+    const partyChanged = dto.partyId !== undefined && (dto.partyId || null) !== (before.party?.uid ?? null);
+    const treasuryChanged = dto.treasuryId !== undefined && (dto.treasuryId || null) !== (before.treasury?.uid ?? null);
+    const moneyChanged = amountChanged || dateChanged || partyChanged || treasuryChanged;
+
+    // حركة تابعة لمستند تتعدّل من المستند نفسه، وإلا ضاع التعديل عند حفظه التالي.
+    const owner = txnOwner(before);
+    if (owner && moneyChanged) {
+      throw new BadRequestException(`هذه الحركة مسجّلة من ${owner}. عدّلها من ${owner}، ويمكن تعديل البيان فقط من هنا`);
+    }
+    if (moneyChanged && (await this.prisma.loanReturn.count({ where: { txId: before.id } }))) {
+      throw new BadRequestException('هذه الحركة رد سلفة. احذف الرد وسجّله من جديد من شاشة السلف');
+    }
+
+    // الخزنة الجديدة بنفس عملة القديمة، والطرف الجديد بنفس عملة القديم: المبلغ لا يتحوّل.
+    if (treasuryChanged && dto.treasuryId && before.treasury) {
+      const t = await this.prisma.treasuryAccount.findUnique({ where: { uid: dto.treasuryId }, select: { currency: true } });
+      if (t && t.currency !== before.treasury.currency) throw new BadRequestException('لا يمكن نقل الحركة إلى خزنة بعملة مختلفة');
+    }
+    if (partyChanged && dto.partyId && before.party) {
+      const p = await this.prisma.party.findUnique({ where: { uid: dto.partyId }, select: { currency: true } });
+      if (p && p.currency !== before.party.currency) throw new BadRequestException('لا يمكن نقل الحركة إلى حساب بعملة مختلفة');
+    }
+
     // نقل الحركة لطرف أو خزنة بعملة مختلفة ممنوع. تعديل المبلغ أو البيان فقط مسموح.
     if (dto.partyId || dto.treasuryId) {
       const partyUid = dto.partyId || before.party?.uid;
@@ -425,6 +454,7 @@ export class TransactionsService {
       }
     }
     const after = await this.repo.update(id, dto);
+    if (moneyChanged) await this.syncLinked(before, after, { amountChanged, dateChanged });
     const diff = this.diffTxn(before, after);
     this.logTxn(user, 'UPDATE', after.uid, `تعديل حركة: ${after.type}`, diff);
     return after;
@@ -434,7 +464,59 @@ export class TransactionsService {
     const txn = await this.repo.findByUid(id);
     this.requireTreasuryAllowed(txn.treasury?.uid, user);
     this.requireTreasuryAllowed(txn.treasury2?.uid, user);
-    return this.repo.remove(id);
+    const owner = txnOwner(txn);
+    if (owner) throw new BadRequestException(`هذه الحركة مسجّلة من ${owner}. احذفها من ${owner}`);
+    const usdOut = await this.prisma.dollarAgentTx.count({ where: { txId: txn.id, type: 'USD_OUT' } });
+    const removed = await this.repo.remove(id);
+    // دفعة دولار من الوكيل = سعر صرف. حذفها يغيّر سعر كل حركة مسعّرة من الوكيل.
+    if (usdOut) await repriceAgentRows(this.prisma);
+    return removed;
+  }
+
+  /**
+   * بعد تعديل المبلغ أو التاريخ: السجلات المرتبطة بالحركة تأخذ القيمة الجديدة، حتى لا
+   * يختلف الكشف عن شاشة السائق أو عن الرجل الثانية للحركة نفسها.
+   */
+  private async syncLinked(before: any, after: any, ch: { amountChanged: boolean; dateChanged: boolean }) {
+    const amount = Number(after.debit) || Number(after.credit) || Number(after.cashIn) || Number(after.cashOut) || 0;
+    const date = after.date;
+
+    // دفعة ناولون/تأخير للسائق، وسلفة السائق: المتبقي يُحسب من الدفعة نفسها.
+    const pay: any = {};
+    if (ch.amountChanged) pay.amount = amount;
+    if (ch.dateChanged) pay.date = date;
+    if (Object.keys(pay).length) {
+      await this.prisma.driverPayment.updateMany({ where: { txId: before.id }, data: pay });
+      await this.prisma.driverAdvance.updateMany({ where: { txId: before.id }, data: pay });
+    }
+    // عطلة العربية على العميل: قيمتها في الرحلة.
+    if (ch.amountChanged && before.type === 'truckDelay') {
+      await this.prisma.driverTrip.updateMany({ where: { delayTxId: before.id }, data: { delayFee: Number(after.debit) || amount } });
+    }
+
+    // رجل ثانية من نفس العملية (مصروف + مصروف على عميل، تسوية عهدة كمصروف، تحصيل + رسوم نقل).
+    // التاريخ يتنقل للكل. المبلغ يتنقل للرجل التي تحمل نفس المبلغ فقط، لا لرسوم النقل.
+    if (before.groupId) {
+      const legs = await this.prisma.transaction.findMany({
+        where: { groupId: before.groupId, id: { not: before.id } },
+        select: { id: true, type: true, debit: true, credit: true, cashIn: true, cashOut: true, expAmt: true },
+      });
+      const oldAmount = Number(before.debit) || Number(before.credit) || Number(before.cashIn) || Number(before.cashOut) || Number(before.expAmt) || 0;
+      for (const l of legs) {
+        const data: any = {};
+        if (ch.dateChanged) data.date = date;
+        if (ch.amountChanged && l.type !== 'رسوم نقل') {
+          for (const f of ['debit', 'credit', 'cashIn', 'cashOut', 'expAmt'] as const) {
+            if (Math.abs((Number(l[f]) || 0) - oldAmount) < 0.0001 && oldAmount > 0) data[f] = amount;
+          }
+        }
+        if (Object.keys(data).length) await this.prisma.transaction.update({ where: { id: l.id }, data });
+      }
+    }
+
+    // الحركة المسعّرة من الوكيل تأخذ سعر تاريخها الجديد، ودفعة الدولار نفسها سعر صرف.
+    const usdOut = await this.prisma.dollarAgentTx.count({ where: { txId: before.id, type: 'USD_OUT' } });
+    if ((before.agentPriced && ch.dateChanged) || usdOut) await repriceAgentRows(this.prisma);
   }
 
   // صرف نقدية على بضاعة — نصيب كل (فاتورة شراء، صنف) من المبلغ في GoodsCostShare، ويدخل

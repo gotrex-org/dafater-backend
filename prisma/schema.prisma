@@ -734,6 +734,11 @@ model Discount {
   partyId   Int
   amount    Float    @default(0)
   note      String?
+  // الخصم بالنسبة: النسبة وفترة المشتريات [periodFrom, periodTo). المبلغ يتحسب من جديد
+  // بعد أي تعديل في فواتير الطرف (discounts.repository.recomputePercent).
+  percent    Float?
+  periodFrom DateTime?
+  periodTo   DateTime?
   // set when this discount was auto-generated from a recurring schedule
   schedule   DiscountSchedule? @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
   scheduleId Int?

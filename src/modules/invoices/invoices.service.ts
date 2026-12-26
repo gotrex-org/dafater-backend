@@ -4,6 +4,9 @@ import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { CreateInvoiceDto, UpdateInvoiceDto, CommissionDto } from './dto/invoices.dto';
 import { InvoicesRepository } from './invoices.repository';
 import { BalancesService } from '../balances/balances.service';
+import { PrismaService } from '../../prisma/prisma.service';
+import { propagateDocParty } from '../../common/manifest-trip-sync';
+import { recomputePercentDiscounts } from '../../common/discount-recompute';
 
 /** نفس بيانات الفاتورة؟ — بنطبّع الفاضي والصفر والتاريخ عشان شكل الإرسال ما يفرقش. */
 function sameContent(a: UpdateInvoiceDto, b: UpdateInvoiceDto) {
@@ -35,7 +38,7 @@ function sameContent(a: UpdateInvoiceDto, b: UpdateInvoiceDto) {
 
 @Injectable()
 export class InvoicesService {
-  constructor(private repo: InvoicesRepository, private balances: BalancesService) {}
+  constructor(private repo: InvoicesRepository, private balances: BalancesService, private prisma: PrismaService) {}
 
   async findAll(q: PaginationQueryDto, kind?: InvoiceKind, partyId?: string, includeHidden = false) {
     const result = await this.repo.findAll(q, kind, partyId, includeHidden);
@@ -241,7 +244,10 @@ export class InvoicesService {
     const discount = dto.discount && dto.discount > 0 ? Math.min(dto.discount, total) : 0;
     const isSale = dto.kind === InvoiceKind.SALE;
     const inv = await this.repo.create(dto, { itemsTotal, chargesTotal, paid, discount, isSale, createdById });
-    if (inv) await this.repo.syncLastPrices(await this.repo.productIdsOf(inv.uid));
+    if (inv) {
+      await this.repo.syncLastPrices(await this.repo.productIdsOf(inv.uid));
+      await recomputePercentDiscounts(this.prisma, [inv.partyId]);
+    }
     return inv;
   }
 
@@ -258,8 +264,14 @@ export class InvoicesService {
     const discount = dto.discount && dto.discount > 0 ? Math.min(dto.discount, total) : 0;
     // أصناف الفاتورة قبل وبعد التعديل — صنف اتشال منها ممكن آخر سعر له يتغيّر.
     const before = await this.repo.productIdsOf(id);
+    const prev = await this.repo.partyIdOf(id);
     const inv = await this.repo.update(id, dto, { itemsTotal, chargesTotal, paid, discount, createdById });
     await this.repo.syncLastPrices([...new Set([...before, ...(await this.repo.productIdsOf(id))])]);
+    // عميل جديد على الفاتورة: كشف العربية ورحلة السائق والعطلة وفرق الوزن ينتقلوا له.
+    if (prev) await recomputePercentDiscounts(this.prisma, [prev.partyId, ...(inv ? [inv.partyId] : [])]);
+    if (prev && inv && inv.partyId !== prev.partyId) {
+      await propagateDocParty(this.prisma, { invoiceId: prev.id }, prev.partyId, inv.partyId);
+    }
     return inv;
   }
 
@@ -335,15 +347,18 @@ export class InvoicesService {
   async remove(id: string, cascade: boolean) {
     const inv = await this.repo.findByUid(id);
     if (!inv) throw new NotFoundException('Invoice not found');
+    await this.repo.assertRemovable(inv.id);
     if (!cascade) {
       const related = await this.repo.countRelatedTransactions(inv.id);
       if (related > 0) {
         throw new ConflictException(`يوجد ${related} حركة مالية مرتبطة بهذه الفاتورة — أكّد حذفها معها لحذف الفاتورة`);
       }
     }
+    const owner = await this.repo.partyIdOf(id);
     const products = await this.repo.productIdsOf(id);
     const res = await this.repo.remove(id);
     await this.repo.syncLastPrices(products);
+    if (owner) await recomputePercentDiscounts(this.prisma, [owner.partyId]);
     return res;
   }
 

@@ -292,6 +292,8 @@ export class ContractorsService {
       const load = await db.contractorTripLoad.create({
         data: { tripId: trip.id, invoiceId: l.invoiceId, productId: l.productId, qty: l.qty, amount: shares[i] },
       });
+      // نقلة بدون ناولون بعد: الحمولة محفوظة، والحركة تتكتب لما المبلغ يتسجّل من تعديل النقلة.
+      if (!(shares[i] > 0)) continue;
       await db.transaction.create({
         data: {
           date: trip.date, type: CONTRACTOR_TRIP_TYPE, partyId: trip.partyId, activity: 'TRADE',
@@ -313,7 +315,7 @@ export class ContractorsService {
     return this.prisma.$transaction(async (db) => {
       const trip = await db.contractorTrip.create({
         data: {
-          partyId: p.id, date, name, amount: dto.amount, note: dto.note?.trim() || null, createdById: userIntId ?? null,
+          partyId: p.id, date, name, amount: dto.amount ?? 0, note: dto.note?.trim() || null, createdById: userIntId ?? null,
           cartons: loads.reduce((s, l) => s + l.qty, 0),
         },
       });

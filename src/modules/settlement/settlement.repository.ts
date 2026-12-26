@@ -372,7 +372,7 @@ export class SettlementRepository {
         orderBy: { id: 'asc' },
       }),
       this.prisma.adjustment.findMany({ where, select: { id: true, qty: true, date: true, productId: true } }),
-      this.prisma.loan.findMany({ where, select: { id: true, qty: true, returnedQty: true, date: true, productId: true } }),
+      this.prisma.loan.findMany({ where, select: { id: true, qty: true, returnedQty: true, date: true, returnDate: true, productId: true, returns: { where: { returnType: 'GOODS' }, select: { id: true, qty: true, date: true } } } }),
     ]);
     // فاتورة بيع دولار بدون سعر خاص تأخذ سعر الوكيل في تاريخها (زي saleInvoices)
     if (items.some((i) => i.invoice.kind === 'SALE' && i.invoice.currency === 'USD' && !i.invoice.exchangeRate)) {

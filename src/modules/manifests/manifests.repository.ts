@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CLEARANCE_EXPENSE_TYPE as CLEARANCE_TYPE } from '../clearance/clearance.repository';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
@@ -115,7 +115,13 @@ export class ManifestsRepository {
     });
   }
 
-  remove(id: string) {
+  async remove(id: string) {
+    // عربية شحن مرحّلة في التصفية: مبلغها ثابت في الكشف، وحذف العربية يمسحه من حساب الاسم.
+    const posted = await this.prisma.partnerManifest.findFirst({
+      where: { manifest: { uid: id }, postingId: { not: null } },
+      select: { partner: { select: { name: true } } },
+    });
+    if (posted) throw new BadRequestException(`العربية مرحّلة في تصفية ${posted.partner.name}. احذف الترحيل أولاً`);
     return this.prisma.manifest.delete({ where: { uid: id } });
   }
 }

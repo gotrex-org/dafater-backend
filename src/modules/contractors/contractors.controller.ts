@@ -12,7 +12,7 @@ export class ContractorsController {
   constructor(private service: ContractorsService) {}
 
   @Get()
-  @Permissions('contractors')
+  @Permissions('contractors', 'entry', 'treasury.settle')
   list() {
     return this.service.list();
   }
@@ -68,7 +68,7 @@ export class ContractorsController {
   }
 
   @Post(':id/trips')
-  @Permissions('contractors.edit')
+  @Permissions('contractors.edit', 'entry', 'treasury.settle')
   addTrip(@Param('id') id: string, @Body() dto: ContractorTripDto, @CurrentUser() user: any) {
     return this.service.addTrip(id, dto, user?.intId);
   }

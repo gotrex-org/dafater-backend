@@ -189,15 +189,25 @@ export class ProductsRepository {
       const loans = await tx.loan.updateMany({ where, data });
       // ناولون الصنف في الخزنة — كان بيفقد صنفه (SetNull) مع الحذف
       await tx.transaction.updateMany({ where: { freightProductId: { in: sourceIds } }, data: { freightProductId: targetId } });
+      // توزيع مصروف البضاعة وحمولات المقاولين — كانوا يفقدوا صنفهم مع الحذف فيتحوّلوا لمصروف عام.
+      await tx.goodsCostShare.updateMany({ where, data });
+      await tx.contractorTripLoad.updateMany({ where, data });
 
       const firstPositive = (pick: (p: typeof target) => number) =>
         pick(target) > 0 ? pick(target) : sources.map(pick).find((v) => v > 0) ?? pick(target);
+      // آخر سعر شراء/بيع = سعره في آخر فاتورة بالجنيه بعد الدمج، زي invoices.syncLastPrices.
+      const lastPrice = async (kind: 'PURCHASE' | 'SALE') => (await tx.invoiceItem.findFirst({
+        where: { productId: targetId, price: { gt: 0 }, invoice: { kind, fake: false, pending: false, currency: 'EGP' } },
+        orderBy: [{ invoice: { date: 'desc' } }, { invoiceId: 'desc' }, { id: 'desc' }],
+        select: { price: true },
+      }))?.price;
+      const [lastBuy, lastSell] = await Promise.all([lastPrice('PURCHASE'), lastPrice('SALE')]);
       const merged = await tx.product.update({
         where: { id: targetId },
         data: {
           price: firstPositive((p) => p.price),
-          purchasePrice: firstPositive((p) => p.purchasePrice),
-          salePrice: firstPositive((p) => p.salePrice),
+          purchasePrice: lastBuy ?? firstPositive((p) => p.purchasePrice),
+          salePrice: lastSell ?? firstPositive((p) => p.salePrice),
           pinSale: target.pinSale || sources.some((p) => p.pinSale),
           pinPurchase: target.pinPurchase || sources.some((p) => p.pinPurchase),
         },

@@ -6,6 +6,7 @@ import { paginate } from '../../common/pagination';
 import { INVOICE_CHARGES_TX_TYPE } from '../../common/activity';
 import { assertCashCurrency, assertCashTreasury, assertLineCashTreasury } from '../../common/currency-guard';
 import { CreateDealDto, DealCommissionDto } from './dto/deals.dto';
+import { assertDealDependents } from '../../common/invoice-dependents';
 
 const DEAL_INCLUDE = {
   client: true, supplier: true, treasury: true,
@@ -79,6 +80,9 @@ export class DealsRepository {
 
     return this.prisma.$transaction(async (tx) => {
       const { client, supplier, treasury, commissionParty, no } = await this.resolve(tx, dto, existing.no);
+      const nextProducts = await tx.product.findMany({ where: { uid: { in: dto.items.map((it) => it.productId) } }, select: { id: true, uid: true } });
+      const pidOf = new Map(nextProducts.map((p) => [p.uid, p.id]));
+      await assertDealDependents(tx, dealId, dto.items.filter((it) => pidOf.has(it.productId)).map((it) => ({ productId: pidOf.get(it.productId)!, qty: it.qty, buyPrice: it.buyPrice || 0 })));
       const { create: itemsCreate, resolved: resolvedItems } = await this.buildDealItems(tx, dto.items);
       const { create: chargesCreate, names: chargeNames } = await this.buildCharges(tx, dto.charges);
       const { date, paidIn, paidOut, nawlon, sellTotal, buyTotal, chargesTotal, exchangeRate } = this.amounts(dto);
@@ -133,8 +137,14 @@ export class DealsRepository {
     });
   }
 
-  remove(id: string) {
+  async remove(id: string) {
+    const deal = await this.prisma.deal.findUniqueOrThrow({ where: { uid: id }, select: { id: true } });
+    await this.prisma.$transaction((tx) => assertDealDependents(tx, deal.id, null));
     return this.prisma.deal.delete({ where: { uid: id } });
+  }
+
+  clientIdOf(uid: string) {
+    return this.prisma.deal.findUnique({ where: { uid }, select: { id: true, clientId: true } });
   }
 
   async peekNextNo(clientUid: string): Promise<{ no: string }> {
