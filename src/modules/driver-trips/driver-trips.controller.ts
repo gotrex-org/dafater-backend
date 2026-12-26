@@ -14,6 +14,7 @@ export class DriverTripsController {
   }
 
   @Post()
+  @Permissions('manifests', 'driver-trips', 'shipping')
   create(@Body() dto: CreateDriverTripDto) {
     return this.service.create(dto);
   }
@@ -24,6 +25,7 @@ export class DriverTripsController {
   }
 
   @Patch(':id')
+  @Permissions('manifests', 'driver-trips', 'shipping')
   update(@Param('id') id: string, @Body() dto: UpdateDriverTripDto) {
     return this.service.update(id, dto);
   }

@@ -29,6 +29,7 @@ export const SHIPPING_TX_TYPES = [
   'truckDelay',
   'truckWeightDiff',
   'بنود شحن',
+  'مصروف شحن',
 ];
 const SHIPPING_SET = new Set(SHIPPING_TX_TYPES);
 

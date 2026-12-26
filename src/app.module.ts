@@ -38,6 +38,7 @@ import { FinanceModule } from './modules/finance/finance.module';
 import { DiscountsModule } from './modules/discounts/discounts.module';
 import { WarehouseExpensesModule } from './modules/warehouse-expenses/warehouse-expenses.module';
 import { ClearanceModule } from './modules/clearance/clearance.module';
+import { ContractorsModule } from './modules/contractors/contractors.module';
 import { AssistantModule } from './modules/assistant/assistant.module';
 import { SettlementModule } from './modules/settlement/settlement.module';
 import { ChargeTypesModule } from './modules/charge-types/charge-types.module';
@@ -86,6 +87,7 @@ import { ChargeTypesModule } from './modules/charge-types/charge-types.module';
     DiscountsModule,
     WarehouseExpensesModule,
     ClearanceModule,
+    ContractorsModule,
     AssistantModule,
     SettlementModule,
     ChargeTypesModule,

@@ -6,6 +6,23 @@ export const FREIGHT_TX_TYPE = 'ناولون';
 /** نوع حركة الناولون على سطر عملية البيع الخارجي — نفس معاملة ناولون فاتورة البيع. */
 export const DEAL_FREIGHT_TX_TYPE = 'ناولون خارجي';
 
+/** مصروف على عربية من صرف النقدية ← جهة «شحن» (`Transaction.shipKind`). */
+export const SHIPPING_EXPENSE_TX_TYPE = 'مصروف شحن';
+export const SHIP_KINDS = ['LOADING', 'SHIFTING', 'EVICTION', 'OTHER'] as const;
+export type ShipKind = (typeof SHIP_KINDS)[number];
+export const SHIP_KIND_LABEL: Record<ShipKind, string> = {
+  LOADING: 'تحميل', SHIFTING: 'شفتنة', EVICTION: 'تطريد', OTHER: 'مصاريف',
+};
+/** نوع مصروف العربية: من shipKind، وللمصروفات القديمة (مصروف مخزن على بند مربوط بعربية) من اسم البند. */
+export function shipKindOf(t: { shipKind?: string | null; category?: { name: string } | null }): ShipKind {
+  if (t.shipKind && (SHIP_KINDS as readonly string[]).includes(t.shipKind)) return t.shipKind as ShipKind;
+  const n = (t.category?.name ?? '').trim();
+  if (n.includes('تحميل')) return 'LOADING';
+  if (n.includes('شفتنة')) return 'SHIFTING';
+  if (n.includes('تطريد')) return 'EVICTION';
+  return 'OTHER';
+}
+
 /**
  * ربح العربية — قسم «تكاليف الشحن» في كشف العربية، وتقرير ربح كل عربية.
  *
@@ -78,7 +95,7 @@ export async function computeVehicleProfits(prisma: PrismaService, where: Prisma
       driverTrips: { select: { uid: true, driverName: true, agreedFreight: true, departureDate: true, arrivalDate: true } },
       transactions: {
         select: {
-          uid: true, date: true, type: true, note: true,
+          uid: true, date: true, type: true, note: true, shipKind: true,
           debit: true, credit: true, cashIn: true, cashOut: true, expAmt: true,
           category: { select: { name: true, vehicleLink: true } },
           party: { select: { uid: true, name: true } },
@@ -138,12 +155,17 @@ export async function computeVehicleProfits(prisma: PrismaService, where: Prisma
     const amountOf = (t: { cashOut: number; cashIn: number; debit: number; expAmt: number }) =>
       (t.cashOut || 0) - (t.cashIn || 0) || t.expAmt || t.debit || 0;
     const expenseRows = m.transactions.filter((t) => t.type.startsWith('مصروف') && t.type !== 'مصروف على عميل');
+    const isShip = (t: (typeof expenseRows)[number]) => t.type === SHIPPING_EXPENSE_TX_TYPE;
     const toLine = (t: (typeof expenseRows)[number]) => ({
-      id: t.uid, date: t.date, category: t.category?.name ?? null, amount: amountOf(t),
+      id: t.uid, date: t.date,
+      category: isShip(t) ? SHIP_KIND_LABEL[shipKindOf(t)] : t.category?.name ?? null,
+      kind: shipKindOf(t),
+      amount: amountOf(t),
       note: t.note, treasury: t.treasury?.name ?? null,
     });
-    const vehicleExpenses = expenseRows.filter((t) => t.category?.vehicleLink).map(toLine);
-    const otherExpenses = expenseRows.filter((t) => !t.category?.vehicleLink).map(toLine);
+    // مصروف الشحن من صرف النقدية، أو مصروف قديم على بند مربوط بعربية (تحميل/شفتنة).
+    const vehicleExpenses = expenseRows.filter((t) => isShip(t) || t.category?.vehicleLink).map(toLine);
+    const otherExpenses = expenseRows.filter((t) => !isShip(t) && !t.category?.vehicleLink).map(toLine);
 
     // ناولون فاتورة البيع — نصيب العربية منه. فاتورة الشراء ناولونها على تكلفة البضاعة.
     const share = m.invoice ? 1 / Math.max(1, m.invoice._count.manifests) : 0;

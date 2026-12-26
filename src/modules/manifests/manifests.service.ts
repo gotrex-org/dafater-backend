@@ -1,8 +1,8 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { computeVehicleProfits } from '../../common/vehicle-profit';
+import { computeVehicleProfits, SHIP_KIND_LABEL, SHIPPING_EXPENSE_TX_TYPE } from '../../common/vehicle-profit';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { CreateManifestDto, UpdateManifestDto } from './dto/manifests.dto';
+import { CreateManifestDto, ShippingExpenseDto, UpdateManifestDto } from './dto/manifests.dto';
 import { ManifestsRepository } from './manifests.repository';
 import { DriversService } from '../drivers/drivers.service';
 import { autoPairManifest, copyManifestToTrip, propagateManifestEdit, syncManifestTrips } from '../../common/manifest-trip-sync';
@@ -14,6 +14,81 @@ export class ManifestsService {
     private driversService: DriversService,
     private prisma: PrismaService,
   ) {}
+
+  /**
+   * صفحة «الشحن»: كل عربية في الفترة (بتاريخ الكشف) وأعمدتها. كل عمود من مكانه الأصلي، فالربح
+   * هنا = ربح العربية في كشفها وفي تقرير «ربح كل عربية»:
+   *   ناولون = رحلات كشف السائقين · جمرك = حركات «جمارك» على مكتب التخليص
+   *   تحميل/شفتنة/تطريد/مصاريف = «مصروف شحن» من صرف النقدية (والمصروفات القديمة على بند مربوط
+   *   بعربية حسب اسم البند) · ناولون فاتورة البيع المربوطة بالعربية يدخل «مصاريف».
+   */
+  async shippingGrid(from?: string, to?: string) {
+    const valid = (s?: string) => (s && !Number.isNaN(new Date(s).getTime()) ? new Date(s) : undefined);
+    const gte = valid(from);
+    const toD = valid(to);
+    const lt = toD ? new Date(toD.getTime() + 86400000) : undefined;
+    const rows = await computeVehicleProfits(this.prisma, gte || lt ? { date: { gte, lt } } : {});
+    const kinds = ['LOADING', 'SHIFTING', 'EVICTION', 'OTHER'] as const;
+    return rows.map((r) => {
+      const byKind = Object.fromEntries(kinds.map((k) => [k, r.vehicleExpenses.lines.filter((l) => l.kind === k)])) as Record<(typeof kinds)[number], typeof r.vehicleExpenses.lines>;
+      const freightAsOther = r.freight.lines.map((l) => ({
+        id: l.id, date: l.date, category: `ناولون فاتورة #${l.invoiceNo}`, kind: 'OTHER' as const,
+        amount: l.amount, note: l.note, treasury: l.treasury, readOnly: true,
+      }));
+      const col = (lines: { amount: number }[]) => ({ total: lines.reduce((s, l) => s + l.amount, 0), lines });
+      return {
+        id: r.id, no: r.no, date: r.date, clientName: r.clientName,
+        vehicleNo: r.vehicleNo, trailerNo: r.trailerNo, vehicleLabel: r.vehicleLabel, driverName: r.driverName,
+        invoice: r.invoice, deal: r.deal,
+        revenue: r.revenueTotal,
+        freight: col(r.rent.lines),
+        customs: col(r.customs.lines),
+        loading: col(byKind.LOADING),
+        shifting: col(byKind.SHIFTING),
+        eviction: col(byKind.EVICTION),
+        other: col([...byKind.OTHER, ...freightAsOther]),
+        costs: r.costs,
+        profit: r.profit,
+      };
+    });
+  }
+
+  /** مصروف شحن على عربية — نفس حركة «صرف النقدية ← شحن»: يخرج من خزنة بالجنيه. */
+  async addShippingExpense(uid: string, dto: ShippingExpenseDto, createdById?: number) {
+    if (!(dto.amount > 0)) throw new BadRequestException('اكتب المبلغ');
+    const [m, tr] = await Promise.all([
+      this.prisma.manifest.findUnique({ where: { uid }, select: { id: true, no: true } }),
+      this.prisma.treasuryAccount.findUnique({ where: { uid: dto.treasuryId }, select: { id: true, name: true, currency: true } }),
+    ]);
+    if (!m) throw new NotFoundException('الكشف غير موجود');
+    if (!tr) throw new BadRequestException('اختر الخزنة');
+    if (tr.currency !== 'EGP') throw new BadRequestException('مصروف الشحن بالجنيه. اختر خزنة بالجنيه');
+    const label = SHIP_KIND_LABEL[dto.shipKind];
+    const tx = await this.prisma.transaction.create({
+      data: {
+        date: new Date(dto.date), type: SHIPPING_EXPENSE_TX_TYPE, shipKind: dto.shipKind,
+        manifestId: m.id, treasuryId: tr.id, cashOut: dto.amount,
+        note: dto.note?.trim() || null,
+        ...(createdById ? { createdById } : {}),
+      },
+      select: { uid: true },
+    });
+    return { id: tx.uid, summary: `مصروف شحن (${label}) ${dto.amount} ج — عربية ${m.no} من خزينة ${tr.name}` };
+  }
+
+  /** حذف مصروف على عربية من صفحة «الشحن» — مصروف الشحن أو مصروف قديم على بند مربوط بعربية. */
+  async removeShippingExpense(txUid: string) {
+    const t = await this.prisma.transaction.findUnique({
+      where: { uid: txUid },
+      select: { id: true, type: true, manifestId: true, groupId: true, category: { select: { vehicleLink: true } } },
+    });
+    if (!t) throw new NotFoundException('الحركة غير موجودة. ربما تم حذفها من قبل');
+    const allowed = t.manifestId != null && (t.type === SHIPPING_EXPENSE_TX_TYPE || (t.type.startsWith('مصروف') && !!t.category?.vehicleLink));
+    if (!allowed) throw new BadRequestException('هذه الحركة ليست مصروفاً على عربية. احذفها من شاشتها');
+    if (t.groupId) throw new BadRequestException('هذه الحركة مرتبطة بحركات أخرى. احذفها من الخزنة');
+    await this.prisma.transaction.delete({ where: { id: t.id } });
+    return { ok: true, summary: 'حذف مصروف شحن' };
+  }
 
   async shipping(uid: string) {
     const [row] = await computeVehicleProfits(this.prisma, { uid });

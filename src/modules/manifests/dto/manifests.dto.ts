@@ -50,3 +50,12 @@ export class UpdateManifestDto {
   @IsOptional() @IsString() note?: string;
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => ManifestItemDto) items?: ManifestItemDto[];
 }
+
+// مصروف شحن على عربية من صفحة «الشحن»: تحميل/شفتنة/تطريد/مصاريف، يخرج من خزنة.
+export class ShippingExpenseDto {
+  @IsIn(['LOADING', 'SHIFTING', 'EVICTION', 'OTHER']) shipKind: 'LOADING' | 'SHIFTING' | 'EVICTION' | 'OTHER';
+  @IsNumber() amount: number;
+  @IsDateString() date: string;
+  @IsString() treasuryId: string;
+  @IsOptional() @IsString() note?: string;
+}

@@ -33,6 +33,7 @@ enum PartyRole {
   AGENT // صاحب عمولة
   PERSON // صاحب عهدة (موظف أو أي شخص شايل فلوس أمانة/سلف)
   CLEARANCE // مخلّص جمركي — حساب جاري زي المورد، بيصرف على الجمارك ويتحاسب
+  CONTRACTOR // مقاول نقل داخلي — حساب جاري: ناولون نقلاته له، ودفعاته عليه (شوف ContractorTrip)
   PARTNER // اسم في التصفية — حسابه: رأس ماله ومستحقه له، وسحبه عليه (شوف Partner.party)
 }
 
@@ -236,6 +237,7 @@ model Party {
   partnerSuppliers PartnerSupplier[]    @relation("PartnerSupplier")
   settlementPartner Partner? @relation("PartnerParty")
   supplierPriceLists SupplierPriceList[]
+  contractorTrips  ContractorTrip[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -324,6 +326,7 @@ model Product {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   freightTxs Transaction[] @relation("TxFreightProduct")
+  contractorLoads ContractorTripLoad[]
   goodsCostShares GoodsCostShare[]
 }
 
@@ -466,6 +469,8 @@ model Transaction {
   // مهما اتغيّر تاريخه (بعكس المصاريف اللي التاب بياخدها بالنافذة الزمنية).
   manifest   Manifest? @relation(fields: [manifestId], references: [id], onDelete: SetNull)
   manifestId Int?
+  // «مصروف شحن» على عربية من صرف النقدية: LOADING تحميل · SHIFTING شفتنة · EVICTION تطريد · OTHER مصاريف
+  shipKind   String?
 
   // ناولون داخلي محمّل على صنف من فاتورة شراء. المرجع (الفاتورة، الصنف) وليس سطر الفاتورة،
   // لأن تعديل الفاتورة يعيد بناء أسطرها. المبلغ يدخل تكلفة الصنف.
@@ -475,6 +480,7 @@ model Transaction {
   freightProductId Int?
 
   @@index([freightProductId])
+  @@index([contractorTripId])
 
   // توزيع «مصروف بضاعة» على أصناف فواتير الشراء — منفصل عن ناولون البند.
   goodsCostShares GoodsCostShare[]
@@ -507,6 +513,12 @@ model Transaction {
   partnerTruck       PartnerTruck?         @relation(fields: [partnerTruckId], references: [id], onDelete: Cascade)
   partnerTruckId     Int?
   partnerTruckSaleId Int?
+  // نوالين داخلية: ناولون نقلة مقاول (له، بدون خزنة) — ظل للنقلة وبيتمسح معاها.
+  contractorTrip   ContractorTrip? @relation(fields: [contractorTripId], references: [id], onDelete: Cascade)
+  contractorTripId Int?
+  // سطر الحمولة (فاتورة شراء، صنف) — نصيبه من الناولون بيدخل تكلفة الصنف (freightInvoiceId).
+  contractorLoad   ContractorTripLoad? @relation(fields: [contractorLoadId], references: [id], onDelete: Cascade)
+  contractorLoadId Int?               @unique
 
   createdAt DateTime @default(now())
 
@@ -587,6 +599,7 @@ model Invoice {
   // رقم فاتورة فريد لكل طرف — يمنع تكرار الرقم من تسابق nextNo (اقرأ max ثم +1).
   @@unique([partyId, no])
   freightTxs Transaction[] @relation("TxFreightInvoice")
+  contractorLoads ContractorTripLoad[]
   goodsCostShares GoodsCostShare[]
 }
 
@@ -1598,4 +1611,44 @@ model PartnerManifest {
   @@unique([partnerId, manifestId])
   @@index([manifestId])
   @@index([postingId])
+}
+
+// نوالين داخلية: نقلة عربية عند مقاول نقل (Party بدور CONTRACTOR). الناولون له على حسابه
+// (حركة «ناولون مقاول» بدون خزنة، وبتتحسب مصروف ناولون داخلي)، والدفعات من الخزنة عليه.
+model ContractorTrip {
+  id      Int      @id @default(autoincrement())
+  uid     String   @unique @default(cuid())
+  party   Party    @relation(fields: [partyId], references: [id], onDelete: Cascade)
+  partyId Int
+  date    DateTime
+  name    String // مسمّى العربية بالبضاعة اللي عليها
+  cartons Float  @default(0) // حمولة العربية (مجموع كراتين سطور الحمولة)
+  amount  Float // ناولون العربية
+  note    String?
+  createdById Int?
+  txs     Transaction[]
+  loads   ContractorTripLoad[]
+  createdAt DateTime @default(now())
+
+  @@index([partyId])
+}
+
+// سطر حمولة النقلة: كمية من صنف في فاتورة شراء حقيقية. المرجع (الفاتورة، الصنف) وليس سطر
+// الفاتورة، لأن تعديل الفاتورة يعيد بناء أسطرها. نفس الكمية لا تُحمَّل على نقلتين.
+// نصيب السطر من ناولون العربية بالكرتونة، وظله حركة «ناولون مقاول» مربوطة بالصنف فتدخل تكلفته.
+model ContractorTripLoad {
+  id        Int            @id @default(autoincrement())
+  uid       String         @unique @default(cuid())
+  trip      ContractorTrip @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  tripId    Int
+  invoice   Invoice?       @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  invoiceId Int?
+  product   Product?       @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productId Int?
+  qty       Float
+  amount    Float
+  tx        Transaction?
+
+  @@index([tripId])
+  @@index([invoiceId, productId])
 }

@@ -1,8 +1,9 @@
 import { Body, Controller, Delete, ForbiddenException, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
 import { Request } from 'express';
 import { Permissions } from '../../common/decorators/permissions.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { CreateManifestDto, UpdateManifestDto } from './dto/manifests.dto';
+import { CreateManifestDto, ShippingExpenseDto, UpdateManifestDto } from './dto/manifests.dto';
 import { ManifestsService } from './manifests.service';
 
 @Controller('manifests')
@@ -26,6 +27,26 @@ export class ManifestsController {
   @Get('next-no')
   nextNo(@Query('clientName') clientName: string) {
     return this.service.peekNextNo(clientName);
+  }
+
+  // صفحة «الشحن»: جدول العربيات في فترة، ولكل عربية ناولون وجمرك وتحميل وشفتنة وتطريد ومصاريف.
+  @Get('shipping-grid')
+  @Permissions('shipping')
+  shippingGrid(@Query('from') from?: string, @Query('to') to?: string) {
+    return this.service.shippingGrid(from, to);
+  }
+
+  // مصروف شحن على عربية من صفحة «الشحن» — نفس حركة صرف النقدية ← شحن.
+  @Post(':id/shipping-expense')
+  @Permissions('shipping')
+  addShippingExpense(@Param('id') id: string, @Body() dto: ShippingExpenseDto, @CurrentUser() user: any) {
+    return this.service.addShippingExpense(id, dto, user?.intId);
+  }
+
+  @Delete('shipping-expense/:txId')
+  @Permissions('shipping')
+  removeShippingExpense(@Param('txId') txId: string) {
+    return this.service.removeShippingExpense(txId);
   }
 
   // قسم «تكاليف الشحن» في كشف العربية — الإيراد والتكاليف والربح.

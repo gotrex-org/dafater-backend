@@ -123,12 +123,18 @@ export class PartiesService {
       if (toD && t.date > toD) continue;
       // مستند الشحن (الكشف وبنود الشحن): الفاتورة، أو عملية البيع الخارجي في كشف العميل
       // بس — بنود الشحن على العميل، فمش بتظهر في كشف المورد.
-      const shipDoc: any = t.invoice ?? ((t as any).party?.role === 'SUPPLIER' ? null : t.deal);
+      // الدفعة المسجلة مع الفاتورة (محصّل/مدفوع) سطر نقدية: بدون أصناف الفاتورة ولا بنودها،
+      // وبيانها «توريد دفعة لفاتورة رقم …» أو «صرف دفعة لفاتورة رقم …».
+      const isDocPayment = !!(t.invoice || t.deal) && ((t.cashIn || 0) > 0 || (t.cashOut || 0) > 0);
+      const shipDoc: any = isDocPayment ? null : t.invoice ?? ((t as any).party?.role === 'SUPPLIER' ? null : t.deal);
+      const paymentNote = isDocPayment
+        ? `${(t.cashIn || 0) > 0 ? 'توريد' : 'صرف'} دفعة ${t.invoice ? `لفاتورة رقم ${t.invoice.no}` : `لعملية بيع خارجي رقم ${t.deal!.no}`}`
+        : null;
       rows.push({
         id: t.uid,
         date: t.date,
         type: t.type,
-        note: t.note,
+        note: paymentNote ?? t.note,
         clientNote: (t as any).clientNote ?? null,
         docNo: docKey ? docSeq.get(docKey)! : null,
         debit: t.debit,
@@ -151,7 +157,9 @@ export class PartiesService {
           ? shipDoc.charges.map((c: any) => ({ name: c.chargeType?.name ?? '', qty: c.qty ?? 1, price: c.price, amount: (c.qty ?? 1) * c.price }))
           : null,
         shipped: !!shipDoc && shipDoc.charges.some((c: any) => /نا?ولون/.test(c.chargeType?.name ?? '')),
-        invoiceItems: t.invoice
+        invoiceItems: isDocPayment
+          ? null
+          : t.invoice
           ? t.invoice.items.map((it: any) => ({ name: it.product?.name ?? '', qty: it.qty, price: it.price }))
           : t.deal
           // A deal has two prices per item: buy (from supplier) and sell (to client). Each

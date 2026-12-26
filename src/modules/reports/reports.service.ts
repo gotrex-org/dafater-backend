@@ -4,12 +4,13 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { BalancesService } from '../balances/balances.service';
 import { SettlementService } from '../settlement/settlement.service';
 import { LEDGER_TYPES } from '../settlement/settlement-ledger.repository';
-import { computeVehicleProfits, DEAL_FREIGHT_TX_TYPE, FREIGHT_TX_TYPE } from '../../common/vehicle-profit';
+import { computeVehicleProfits, DEAL_FREIGHT_TX_TYPE, FREIGHT_TX_TYPE, SHIP_KIND_LABEL, SHIPPING_EXPENSE_TX_TYPE, shipKindOf } from '../../common/vehicle-profit';
 import { agentRates } from '../../common/agent-rate';
 import { rateAtDate } from '../../common/usd-fifo';
 
 // حركات المصاريف اللي بتتوزّع على النشاطين في تقريري التجارة والشحن.
-const EXPENSE_TYPES = ['مصروف', 'مصروف مخزن'];
+// «ناولون مقاول» = ناولون نقلة عند مقاول النوالين الداخلية: بدون خزنة، فمبلغه في expAmt.
+const EXPENSE_TYPES = ['مصروف', 'مصروف مخزن', 'ناولون مقاول', SHIPPING_EXPENSE_TX_TYPE];
 
 // Business-intelligence reports aggregated from invoices/returns. The app's scale (a few
 // thousand rows) makes in-memory aggregation simpler and fast enough vs. raw SQL.
@@ -41,7 +42,7 @@ export class ReportsService {
       // الناولون المحمّل على صنف داخل تكلفته (unitCost)، فلا يُحسب مصروفاً مرة ثانية.
       where: { type: { in: EXPENSE_TYPES }, freightInvoiceId: null, ...(date ? { date } : {}) },
       select: {
-        type: true, activity: true, shippingPct: true, manifestId: true,
+        type: true, activity: true, shippingPct: true, manifestId: true, shipKind: true,
         cashOut: true, cashIn: true, expAmt: true,
         category: { select: { name: true, vehicleLink: true, addsToGoods: true } },
       },
@@ -286,7 +287,7 @@ export class ReportsService {
       if (!amt) continue;
       if (e.category?.addsToGoods) { goodsExpenses += amt; continue; }
       tradeExpenses += amt;
-      const k = e.category?.name ?? 'بدون بند';
+      const k = e.category?.name ?? (e.type === 'ناولون مقاول' ? 'ناولون داخلي' : 'بدون بند');
       expByCat.set(k, (expByCat.get(k) ?? 0) + amt);
     }
     // «مصروف بضاعة» يدخل تكلفة الأصناف الموزّع عليها. الجزء غير الموزّع، أو الموزّع على
@@ -409,8 +410,9 @@ export class ReportsService {
     for (const e of expenses) {
       const amt = this.portion(this.expenseAmount(e), e.activity, e.shippingPct, 'SHIPPING');
       if (!amt) continue;
-      const m = e.category?.vehicleLink ? vehicleBy : warehouseBy;
-      const k = e.category?.name ?? (e.type === 'مصروف مخزن' ? 'مصاريف مخزن (بدون بند)' : 'مصاريف (بدون بند)');
+      const ship = e.type === SHIPPING_EXPENSE_TX_TYPE;
+      const m = ship || e.category?.vehicleLink ? vehicleBy : warehouseBy;
+      const k = ship ? SHIP_KIND_LABEL[shipKindOf(e)] : e.category?.name ?? (e.type === 'مصروف مخزن' ? 'مصاريف مخزن (بدون بند)' : 'مصاريف (بدون بند)');
       m.set(k, (m.get(k) ?? 0) + amt);
     }
 
@@ -721,12 +723,14 @@ export class ReportsService {
     const TYPE_MAP: Record<string, { group: 'WAREHOUSE' | 'EXTERNAL'; name: string }> = {
       'مصروف مخزن': { group: 'WAREHOUSE', name: 'مصاريف مخزن (غير مصنّف)' },
       'ناولون': { group: 'EXTERNAL', name: 'ناولون داخلي' },
+      'ناولون مقاول': { group: 'EXTERNAL', name: 'ناولون داخلي' },
       'شاي': { group: 'EXTERNAL', name: 'شاي' },
       'driverFreight': { group: 'EXTERNAL', name: 'ناولون خارجي' },
       'ناولون سائق على مورد': { group: 'EXTERNAL', name: 'ناولون خارجي' },
       'ناولون خارجي': { group: 'EXTERNAL', name: 'ناولون خارجي' },
       'مصروف بضاعة': { group: 'EXTERNAL', name: 'مصاريف بضاعة' },
       'مصروف': { group: 'EXTERNAL', name: 'مصاريف عامة' },
+      [SHIPPING_EXPENSE_TX_TYPE]: { group: 'EXTERNAL', name: 'مصاريف شحن' },
       'تسوية نقدية': { group: 'EXTERNAL', name: 'تسويات' },
     };
     const rows = await this.prisma.transaction.findMany({
@@ -754,7 +758,7 @@ export class ReportsService {
       const name = r.category?.name ?? fallback?.name;
       if (!g || !name) continue;
       // الناولون على حساب مورد مصروف بدون حركة خزنة، فقيمته في حساب المورد.
-      const amt = r.type === 'ناولون سائق على مورد'
+      const amt = r.type === 'ناولون سائق على مورد' || r.type === 'ناولون مقاول'
         ? (Number(r.credit) || 0) - (Number(r.debit) || 0)
         : (Number(r.cashOut) || 0) - (Number(r.cashIn) || 0);
       groups[g].set(name, (groups[g].get(name) ?? 0) + amt);

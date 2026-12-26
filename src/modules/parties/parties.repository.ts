@@ -54,7 +54,7 @@ export class PartiesRepository {
         party: { select: { uid: true, name: true, role: true } },
         invoice: {
           select: {
-            uid: true,
+            uid: true, no: true,
             manifests: {
               select: { date: true, no: true, driverTrips: { select: { arrivalDate: true } } },
               orderBy: { date: 'asc' },
@@ -66,7 +66,7 @@ export class PartiesRepository {
         },
         deal: {
           select: {
-            uid: true,
+            uid: true, no: true,
             items: { select: { qty: true, price: true, buyPrice: true, product: { select: { name: true } } } },
             charges: { select: { qty: true, price: true, chargeType: { select: { name: true } } } },
             manifests: {

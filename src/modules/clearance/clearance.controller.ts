@@ -60,7 +60,7 @@ export class ClearanceController {
   }
 
   @Post('expense')
-  @Permissions('clearance.expense', 'manifests.shipping')
+  @Permissions('clearance.expense', 'manifests.shipping', 'shipping')
   addExpense(@Body() dto: AddClearanceExpenseDto, @CurrentUser() user: any) {
     return this.service.addExpense(dto, user?.intId);
   }

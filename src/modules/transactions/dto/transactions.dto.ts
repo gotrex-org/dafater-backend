@@ -14,7 +14,7 @@ export enum EntryType {
 }
 
 export type CashDir = 'out' | 'in'; // صرف / توريد
-export type CashTarget = 'client' | 'supplier' | 'warehouse' | 'external' | 'goods' | 'settlement' | 'account' | 'custody';
+export type CashTarget = 'client' | 'supplier' | 'warehouse' | 'external' | 'goods' | 'settlement' | 'account' | 'custody' | 'shipping';
 export type GoodsMode = 'invoices' | 'products' | 'count'; // توزيع صرف البضاعة
 export interface GoodsItem { productId: string; count?: number }
 
@@ -35,7 +35,7 @@ export class PostEntryDto {
   @IsOptional() @IsString() categoryId?: string;
   @IsOptional() @IsString() warehouseId?: string; // مصروف مخزن
   @IsOptional() @IsIn(['out', 'in']) cashDir?: CashDir;
-  @IsOptional() @IsIn(['client', 'supplier', 'warehouse', 'external', 'goods', 'settlement', 'account', 'custody']) cashTarget?: CashTarget;
+  @IsOptional() @IsIn(['client', 'supplier', 'warehouse', 'external', 'goods', 'settlement', 'account', 'custody', 'shipping']) cashTarget?: CashTarget;
   @IsOptional() @IsString() holderName?: string; // اسم صاحب العهدة (لو مش طرف موجود)
   // وجهة تسوية العهدة عند التوريد: خزنة (رد كاش) / عميل (يتحمّلها) / بند (مصروف)
   @IsOptional() @IsIn(['treasury', 'client', 'category']) custodyDest?: 'treasury' | 'client' | 'category';
@@ -51,6 +51,8 @@ export class PostEntryDto {
   @IsOptional() @IsString() clientNote?: string; // ملاحظة تظهر للعميل في بوابته بدل "استلام نقدية"
   // مصروف اتضاف من تاب عربية جوّه الفاتورة — بيتثبّت عليها فما بيسيبهاش لو التاريخ اتغيّر.
   @IsOptional() @IsString() manifestId?: string;
+  // جهة «شحن»: نوع مصروف العربية
+  @IsOptional() @IsIn(['LOADING', 'SHIFTING', 'EVICTION', 'OTHER']) shipKind?: 'LOADING' | 'SHIFTING' | 'EVICTION' | 'OTHER';
   // ناولون داخلي محمّل على صنف من فاتورة شراء (اختياري)
   @IsOptional() @IsString() freightInvoiceId?: string;
   @IsOptional() @IsString() freightProductId?: string;

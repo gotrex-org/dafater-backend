@@ -163,7 +163,7 @@ export class BalancesRepository {
       }),
       this.prisma.transaction.findMany({
         where: { freightProductId: productId, freightInvoiceId: { in: [...byInvoice.keys()] } },
-        select: { cashOut: true, cashIn: true, freightInvoiceId: true },
+        select: { cashOut: true, cashIn: true, credit: true, debit: true, type: true, freightInvoiceId: true },
       }),
       // نصيب الصنف من «مصروف بضاعة» على هذه الفواتير.
       this.prisma.goodsCostShare.findMany({
@@ -174,7 +174,10 @@ export class BalancesRepository {
     const added = new Map<number, number>();
     const add = (id: number | null | undefined, v: number) => { if (id != null) added.set(id, (added.get(id) ?? 0) + v); };
     for (const t of dues) add(t.partnerItem?.invoiceId, (t.credit || 0) - (t.debit || 0));
-    for (const t of linked) add(t.freightInvoiceId, (t.cashOut || 0) - (t.cashIn || 0));
+    // ناولون مقاول النوالين الداخلية بدون خزنة: مبلغه له على المقاول (credit).
+    for (const t of linked) {
+      add(t.freightInvoiceId, t.type === 'ناولون مقاول' ? (t.credit || 0) - (t.debit || 0) : (t.cashOut || 0) - (t.cashIn || 0));
+    }
     for (const s of goodsShares) add(s.invoiceId, ((s.transaction.cashOut || 0) - (s.transaction.cashIn || 0)) * s.fraction);
 
     const out: { id: number; date: Date; unit: number }[] = [];

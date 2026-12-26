@@ -7,6 +7,7 @@ import { assertCashCurrency } from '../../common/currency-guard';
 import { normalizeAr } from '../settlement/settlement-items.repository';
 import { requireAgentRate } from '../../common/agent-rate';
 import { backdateNote } from '../../common/local-day';
+import { SHIP_KIND_LABEL, SHIPPING_EXPENSE_TX_TYPE } from '../../common/vehicle-profit';
 
 @Injectable()
 export class TransactionsService {
@@ -199,6 +200,21 @@ export class TransactionsService {
           });
           this.logTxn(user, 'CREATE', tx.uid,
             `${dirWord} ${amt} ج ${isOut ? 'إلى' : 'من'} ${tx.party?.name ?? ''} ${isOut ? 'من' : 'إلى'} خزينة ${tx.treasury?.name ?? ''}`);
+          return tx;
+        }
+
+        if (target === 'shipping') {
+          // مصروف شحن على عربية (تحميل/شفتنة/تطريد/مصاريف) — يدخل تكاليف العربية وربح الشحن.
+          this.requirePart(dto.manifestId, 'العربية');
+          if (!dto.shipKind) throw new BadRequestException('اختر نوع مصروف الشحن');
+          const tx = await this.repo.create({
+            ...eb, date, type: SHIPPING_EXPENSE_TX_TYPE, shipKind: dto.shipKind,
+            manifest: { connect: { uid: dto.manifestId } },
+            treasury: { connect: { uid: dto.treasuryId } },
+            ...treasuryLeg, note: dto.note,
+          });
+          this.logTxn(user, 'CREATE', tx.uid,
+            `${dirWord} مصروف شحن (${SHIP_KIND_LABEL[dto.shipKind]}) ${amt} ج — عربية ${tx.manifest?.no ?? ''} من خزينة ${tx.treasury?.name ?? ''}`);
           return tx;
         }
 
