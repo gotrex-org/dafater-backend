@@ -182,7 +182,7 @@ export class SettlementTrucks {
   ) {
     const inv = truck.invoice;
     const warnings: string[] = [];
-    if (inv.fake) warnings.push('فاتورة الشراء أصبحت وهمية، فالعربية غير محسوبة');
+    if (inv.fake) warnings.push('فاتورة الشراء أصبحت وهمية، فهي غير محسوبة');
 
     // أصناف العربية (الخدمية بره)، والسطور المكررة لنفس الصنف بتتجمع
     const byProduct = new Map<number, { product: typeof inv.items[number]['product']; qty: number; goods: number }>();
@@ -285,10 +285,10 @@ export class SettlementTrucks {
       });
     }
 
-    if (unpriced) warnings.push('فاتورة الشراء بالدولار غير مسعّرة بالكامل من الوكيل. العربية غير محسوبة حتى التسعير');
+    if (unpriced) warnings.push('فاتورة الشراء بالدولار غير مسعّرة بالكامل من الوكيل. الفاتورة غير محسوبة حتى التسعير');
     if (usdNoRate) warnings.push(`${usdNoRate} بيعة بالدولار بدون سعر صرف، وغير محسوبة`);
     if (sales.some((s) => s.countedElsewhere)) {
-      warnings.push('بعض فواتير البيع مختارة كاملة في «الفواتير»، فهي محسوبة هناك وغير محسوبة هنا');
+      warnings.push('بعض فواتير البيع مختارة كاملة في «فواتير بيع (الطريقة السابقة)»، فهي محسوبة هناك وغير محسوبة هنا');
     }
 
     const ownCapital = this.capitalAt(partner, inv.date, moves);

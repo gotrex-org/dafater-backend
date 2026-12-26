@@ -833,7 +833,7 @@ export class SettlementService {
     const partner = await this.access(partnerUid, me);
     const moves = await this.repo.capitalMovements(partner.id);
     const found = (await this.trucks.compute(partner, moves)).find((t) => t.id === invoiceUid);
-    if (!found) throw new NotFoundException('هذه العربية غير محددة في التصفية');
+    if (!found) throw new NotFoundException('هذه الفاتورة غير محددة في التصفية');
     const { rowId, saleShares, rawProfit, rawShare, ...rest } = found;
     return {
       ...rest,
