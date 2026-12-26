@@ -770,6 +770,7 @@ export class ReportsService {
       if (!g || !name) continue;
       // الناولون على حساب مورد مصروف بدون حركة خزنة، فقيمته في حساب المورد.
       const amt = r.type === 'ناولون سائق على مورد' || r.type === 'ناولون مقاول' || r.type === INVOICE_CONTRACTOR_FREIGHT_TYPE
+        || (r.type === SHIPPING_EXPENSE_TX_TYPE && !r.cashOut && !r.cashIn) // تحميل على حساب «مصروفات التحميل»
         ? (Number(r.credit) || 0) - (Number(r.debit) || 0)
         : (Number(r.cashOut) || 0) - (Number(r.cashIn) || 0);
       groups[g].set(name, (groups[g].get(name) ?? 0) + amt);

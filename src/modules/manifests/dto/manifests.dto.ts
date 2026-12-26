@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsArray, IsDateString, IsIn, IsNumber, IsOptional, IsString, ValidateNested } from 'class-validator';
+import { IsArray, IsBoolean, IsDateString, IsIn, IsNumber, IsOptional, IsString, ValidateNested } from 'class-validator';
 
 // مصدر العربية — OURS بتكمّل السلسلة (كشف سائق + تخليص وجمارك)،
 // و CLIENT_OFFICE مكتب شحن تابع للعميل (اسم بس).
@@ -54,6 +54,23 @@ export class UpdateManifestDto {
 // مصروف شحن على عربية من صفحة «الشحن»: تحميل/شفتنة/تطريد/مصاريف، يخرج من خزنة.
 export class ShippingExpenseDto {
   @IsIn(['LOADING', 'SHIFTING', 'EVICTION', 'OTHER']) shipKind: 'LOADING' | 'SHIFTING' | 'EVICTION' | 'OTHER';
+  @IsNumber() amount: number;
+  @IsDateString() date: string;
+  // بدون خزنة مع onAccount (التحميل فقط): يترحّل رصيداً على حساب «مصروفات التحميل».
+  @IsOptional() @IsString() treasuryId?: string;
+  @IsOptional() @IsBoolean() onAccount?: boolean;
+  @IsOptional() @IsString() note?: string;
+}
+
+// تحميل عربية على حساب «مصروفات التحميل» (رسالة «إضافة تحميل» بعد حفظ الكشف).
+export class LoadingDto {
+  @IsNumber() amount: number;
+  @IsDateString() date: string;
+  @IsOptional() @IsString() note?: string;
+}
+
+// سداد من رصيد «مصروفات التحميل» من خزنة بالجنيه.
+export class LoadingPaymentDto {
   @IsNumber() amount: number;
   @IsDateString() date: string;
   @IsString() treasuryId: string;

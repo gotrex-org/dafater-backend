@@ -3,7 +3,7 @@ import { Request } from 'express';
 import { Permissions } from '../../common/decorators/permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { CreateManifestDto, ShippingExpenseDto, UpdateManifestDto } from './dto/manifests.dto';
+import { CreateManifestDto, LoadingDto, LoadingPaymentDto, ShippingExpenseDto, UpdateManifestDto } from './dto/manifests.dto';
 import { ManifestsService } from './manifests.service';
 
 @Controller('manifests')
@@ -47,6 +47,32 @@ export class ManifestsController {
   @Permissions('shipping')
   removeShippingExpense(@Param('txId') txId: string) {
     return this.service.removeShippingExpense(txId);
+  }
+
+  // تاب «مصروفات التحميل» في صفحة الشحن: حركات الحساب ورصيده.
+  @Get('loading')
+  @Permissions('shipping')
+  loadingStatement(@Query('from') from?: string, @Query('to') to?: string) {
+    return this.service.loadingStatement(from, to);
+  }
+
+  @Post('loading/pay')
+  @Permissions('shipping')
+  payLoading(@Body() dto: LoadingPaymentDto, @CurrentUser() user: any) {
+    return this.service.payLoading(dto, user?.intId);
+  }
+
+  @Delete('loading/pay/:txId')
+  @Permissions('shipping')
+  removeLoadingPayment(@Param('txId') txId: string) {
+    return this.service.removeLoadingPayment(txId);
+  }
+
+  // رسالة «إضافة تحميل» بعد حفظ كشف العربية: المبلغ يترحّل على حساب «مصروفات التحميل».
+  @Post(':id/loading')
+  @Permissions('manifests.create', 'shipping')
+  addLoading(@Param('id') id: string, @Body() dto: LoadingDto, @CurrentUser() user: any) {
+    return this.service.addLoading(id, dto, user?.intId);
   }
 
   // قسم «تكاليف الشحن» في كشف العربية — الإيراد والتكاليف والربح.

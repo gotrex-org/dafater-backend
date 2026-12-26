@@ -9,6 +9,7 @@ import { repriceAgentRows, requireAgentRate } from '../../common/agent-rate';
 import { txnOwner } from '../../common/txn-owner';
 import { backdateNote } from '../../common/local-day';
 import { SHIP_KIND_LABEL, SHIPPING_EXPENSE_TX_TYPE } from '../../common/vehicle-profit';
+import { LOADING_PAY_TYPE, loadingAccount } from '../../common/loading-account';
 
 @Injectable()
 export class TransactionsService {
@@ -201,6 +202,23 @@ export class TransactionsService {
           });
           this.logTxn(user, 'CREATE', tx.uid,
             `${dirWord} ${amt} ج ${isOut ? 'إلى' : 'من'} ${tx.party?.name ?? ''} ${isOut ? 'من' : 'إلى'} خزينة ${tx.treasury?.name ?? ''}`);
+          return tx;
+        }
+
+        if (target === 'loading') {
+          // سداد من رصيد «مصروفات التحميل» (صرف) أو استرداد منه (توريد) — حساب واحد، والتحميل نفسه
+          // اتحسب مصروفاً على العربية وقت ترحيله، فالسداد مش مصروف تاني.
+          const tr = await this.prisma.treasuryAccount.findUnique({ where: { uid: dto.treasuryId }, select: { currency: true } });
+          if (tr?.currency !== 'EGP') throw new BadRequestException('مصروفات التحميل بالجنيه. اختر خزنة بالجنيه');
+          const acc = await loadingAccount(this.prisma);
+          const tx = await this.repo.create({
+            ...eb, date, type: LOADING_PAY_TYPE,
+            party: { connect: { id: acc.id } },
+            treasury: { connect: { uid: dto.treasuryId } },
+            ...treasuryLeg, ...partyLeg, note: dto.note,
+          });
+          this.logTxn(user, 'CREATE', tx.uid,
+            `${isOut ? 'سداد' : 'استرداد'} مصروفات التحميل ${amt} ج ${isOut ? 'من' : 'إلى'} خزينة ${tx.treasury?.name ?? ''}`);
           return tx;
         }
 

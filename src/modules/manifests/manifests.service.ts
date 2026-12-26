@@ -2,7 +2,8 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { PrismaService } from '../../prisma/prisma.service';
 import { computeVehicleProfits, SHIP_KIND_LABEL, SHIPPING_EXPENSE_TX_TYPE } from '../../common/vehicle-profit';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { CreateManifestDto, ShippingExpenseDto, UpdateManifestDto } from './dto/manifests.dto';
+import { CreateManifestDto, LoadingDto, LoadingPaymentDto, ShippingExpenseDto, UpdateManifestDto } from './dto/manifests.dto';
+import { LOADING_PAY_TYPE, loadingAccount } from '../../common/loading-account';
 import { ManifestsRepository } from './manifests.repository';
 import { DriversService } from '../drivers/drivers.service';
 import { autoPairManifest, copyManifestToTrip, propagateManifestEdit, syncManifestTrips } from '../../common/manifest-trip-sync';
@@ -56,6 +57,11 @@ export class ManifestsService {
   /** مصروف شحن على عربية — نفس حركة «صرف النقدية ← شحن»: يخرج من خزنة بالجنيه. */
   async addShippingExpense(uid: string, dto: ShippingExpenseDto, createdById?: number) {
     if (!(dto.amount > 0)) throw new BadRequestException('اكتب المبلغ');
+    if (dto.onAccount) {
+      if (dto.shipKind !== 'LOADING') throw new BadRequestException('الترحيل على الحساب للتحميل فقط');
+      return this.addLoading(uid, { amount: dto.amount, date: dto.date, note: dto.note }, createdById);
+    }
+    if (!dto.treasuryId) throw new BadRequestException('اختر الخزنة');
     const [m, tr] = await Promise.all([
       this.prisma.manifest.findUnique({ where: { uid }, select: { id: true, no: true } }),
       this.prisma.treasuryAccount.findUnique({ where: { uid: dto.treasuryId }, select: { id: true, name: true, currency: true } }),
@@ -74,6 +80,104 @@ export class ManifestsService {
       select: { uid: true },
     });
     return { id: tx.uid, summary: `مصروف شحن (${label}) ${dto.amount} ج — عربية ${m.no} من خزينة ${tr.name}` };
+  }
+
+  /**
+   * تحميل العربية على حساب «مصروفات التحميل» (بدون خزنة): له على الحساب، ويدخل تكاليف العربية
+   * في عمود «تحميل» وربح الشحن. يتسدّد بعدين من التاب أو من صرف النقدية.
+   */
+  async addLoading(uid: string, dto: LoadingDto, createdById?: number) {
+    if (!(dto.amount > 0)) throw new BadRequestException('اكتب مبلغ التحميل');
+    const m = await this.prisma.manifest.findUnique({ where: { uid }, select: { id: true, no: true } });
+    if (!m) throw new NotFoundException('الكشف غير موجود');
+    const acc = await loadingAccount(this.prisma);
+    const tx = await this.prisma.transaction.create({
+      data: {
+        date: new Date(dto.date), type: SHIPPING_EXPENSE_TX_TYPE, shipKind: 'LOADING',
+        manifestId: m.id, partyId: acc.id, credit: dto.amount, expAmt: dto.amount,
+        note: dto.note?.trim() || null,
+        ...(createdById ? { createdById } : {}),
+      },
+      select: { uid: true },
+    });
+    return { id: tx.uid, summary: `تحميل ${dto.amount} ج — عربية ${m.no} على حساب ${acc.name}` };
+  }
+
+  /**
+   * تاب «مصروفات التحميل»: حركات الحساب في الفترة برصيد تراكمي يبدأ من رصيد ما قبلها.
+   * التحميل له (credit) والسداد عليه (debit)، فالرصيد = له − عليه (المتبقي للسداد).
+   */
+  async loadingStatement(from?: string, to?: string) {
+    const valid = (s?: string) => (s && !Number.isNaN(new Date(s).getTime()) ? new Date(s) : undefined);
+    const gte = valid(from);
+    const toD = valid(to);
+    const lt = toD ? new Date(toD.getTime() + 86400000) : undefined;
+    const acc = await loadingAccount(this.prisma);
+    const sum = async (where: Record<string, unknown>) => {
+      const a = await this.prisma.transaction.aggregate({ where: { partyId: acc.id, ...where }, _sum: { credit: true, debit: true } });
+      return (a._sum.credit || 0) - (a._sum.debit || 0);
+    };
+    const [opening, total, txs] = await Promise.all([
+      gte ? sum({ date: { lt: gte } }) : Promise.resolve(0),
+      sum({}),
+      this.prisma.transaction.findMany({
+        where: { partyId: acc.id, ...(gte || lt ? { date: { gte, lt } } : {}) },
+        select: {
+          uid: true, date: true, type: true, note: true, credit: true, debit: true,
+          treasury: { select: { name: true } },
+          manifest: { select: { uid: true, no: true, vehicleNo: true, trailerNo: true, vehicleLabel: true, clientName: true } },
+        },
+        orderBy: [{ date: 'asc' }, { id: 'asc' }],
+      }),
+    ]);
+    // رصيد الحساب الافتتاحي (+ = عليه) بيقلّل المتبقي.
+    const base = -(acc.opening || 0);
+    let bal = base + opening;
+    let loaded = 0;
+    let paid = 0;
+    const rows = txs.map((t) => {
+      const credit = t.credit || 0;
+      const debit = t.debit || 0;
+      bal += credit - debit;
+      loaded += credit;
+      paid += debit;
+      const loading = t.type === SHIPPING_EXPENSE_TX_TYPE;
+      return {
+        id: t.uid, date: t.date, type: t.type, note: t.note,
+        kind: loading ? 'LOADING' as const : t.type === LOADING_PAY_TYPE ? 'PAYMENT' as const : 'OTHER' as const,
+        credit, debit, balance: bal,
+        treasury: t.treasury?.name ?? null,
+        manifest: t.manifest,
+      };
+    });
+    return { account: { id: acc.uid, name: acc.name }, opening: base + opening, loaded, paid, closing: bal, balance: base + total, rows };
+  }
+
+  /** سداد من رصيد «مصروفات التحميل» — يخرج من خزنة بالجنيه، وعليه على الحساب (مش مصروف تاني). */
+  async payLoading(dto: LoadingPaymentDto, createdById?: number) {
+    if (!(dto.amount > 0)) throw new BadRequestException('اكتب المبلغ');
+    const tr = await this.prisma.treasuryAccount.findUnique({ where: { uid: dto.treasuryId }, select: { id: true, name: true, currency: true } });
+    if (!tr) throw new BadRequestException('اختر الخزنة');
+    if (tr.currency !== 'EGP') throw new BadRequestException('السداد من خزنة بالجنيه فقط');
+    const acc = await loadingAccount(this.prisma);
+    const tx = await this.prisma.transaction.create({
+      data: {
+        date: new Date(dto.date), type: LOADING_PAY_TYPE, partyId: acc.id, treasuryId: tr.id,
+        debit: dto.amount, cashOut: dto.amount,
+        note: dto.note?.trim() || null,
+        ...(createdById ? { createdById } : {}),
+      },
+      select: { uid: true },
+    });
+    return { id: tx.uid, summary: `سداد مصروفات التحميل ${dto.amount} ج من خزينة ${tr.name}` };
+  }
+
+  async removeLoadingPayment(txUid: string) {
+    const t = await this.prisma.transaction.findUnique({ where: { uid: txUid }, select: { id: true, type: true, groupId: true } });
+    if (!t || t.type !== LOADING_PAY_TYPE) throw new NotFoundException('السداد غير موجود. ربما تم حذفه من قبل');
+    if (t.groupId) throw new BadRequestException('هذه الحركة مرتبطة بحركات أخرى. احذفها من الخزنة');
+    await this.prisma.transaction.delete({ where: { id: t.id } });
+    return { ok: true, summary: 'حذف سداد مصروفات التحميل' };
   }
 
   /** حذف مصروف على عربية من صفحة «الشحن» — مصروف الشحن أو مصروف قديم على بند مربوط بعربية. */

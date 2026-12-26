@@ -162,7 +162,8 @@ export async function computeVehicleProfits(prisma: PrismaService, where: Prisma
       category: isShip(t) ? SHIP_KIND_LABEL[shipKindOf(t)] : t.category?.name ?? null,
       kind: shipKindOf(t),
       amount: amountOf(t),
-      note: t.note, treasury: t.treasury?.name ?? null,
+      // تحميل على حساب «مصروفات التحميل» بدون خزنة — مكان الخزنة اسم الحساب.
+      note: t.note, treasury: t.treasury?.name ?? (isShip(t) && t.party ? `على حساب ${t.party.name}` : null),
     });
     // مصروف الشحن من صرف النقدية، أو مصروف قديم على بند مربوط بعربية (تحميل/شفتنة).
     const vehicleExpenses = expenseRows.filter((t) => isShip(t) || t.category?.vehicleLink).map(toLine);
