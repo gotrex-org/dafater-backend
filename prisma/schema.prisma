@@ -126,6 +126,8 @@ model User {
   treasuryIds    String[] @default([])
   // خزن تصل إشعاراتها لهذا المستخدم — تُكتب من modules/push/watchers.config.ts فقط
   notifyTreasuryIds String[] @default([])
+  // خزن يقفلها هذا المستخدم — من watchers.config.ts فقط أيضاً
+  closeTreasuryIds String[] @default([])
   // Incremented to revoke all outstanding JWTs (e.g. on PIN change / forced logout)
   tokenVersion   Int      @default(0)
   role         UserRole @default(STAFF)
@@ -146,6 +148,7 @@ model User {
   sessions              Session[]
   pushSubscriptions     PushSubscription[]
   notifications         Notification[]
+  treasuryClosings      TreasuryClosing[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -270,6 +273,7 @@ model TreasuryAccount {
   dealItemFreightPayments DealItem[] @relation("DealItemFreightTreasury")
   dealItemTeaPayments     DealItem[] @relation("DealItemTeaTreasury")
   dollarTxs         DollarAgentTx[]
+  closings          TreasuryClosing[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1719,6 +1723,27 @@ model TreasuryEvent {
   after       Json?
   at          DateTime
   processedAt DateTime?
+  groupId     Int?
+  actor       String?
+  closedFor   Int[]     @default([])
 
   @@index([processedAt])
+}
+
+// تقفيل الخزنة: لا يُعدل ولا يُحذف. prevId = التقفيل السابق لنفس الخزنة (0 لأول تقفيل)
+model TreasuryClosing {
+  id         Int             @id @default(autoincrement())
+  uid        String          @unique @default(cuid())
+  treasury   TreasuryAccount @relation(fields: [treasuryId], references: [id], onDelete: Cascade)
+  treasuryId Int
+  user       User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userId     Int?
+  prevId     Int             @default(0)
+  system     Float
+  actual     Float
+  oldChanges Int             @default(0)
+  note       String?
+  createdAt  DateTime        @default(now())
+
+  @@unique([treasuryId, prevId])
 }

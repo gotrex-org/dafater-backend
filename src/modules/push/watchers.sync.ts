@@ -3,7 +3,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { resolveWatchers } from './resolve-watchers';
 import { WATCHERS } from './watchers.config';
 
-/** عند تشغيل السيرفر: User.notifyTreasuryIds يطابق watchers.config.ts. */
+/** عند تشغيل السيرفر: User.notifyTreasuryIds وcloseTreasuryIds يطابقان watchers.config.ts. */
 @Injectable()
 export class WatchersSync implements OnApplicationBootstrap {
   private readonly log = new Logger(WatchersSync.name);
@@ -23,15 +23,16 @@ export class WatchersSync implements OnApplicationBootstrap {
       this.prisma.user.findMany({ select: { id: true, name: true } }),
       this.prisma.treasuryAccount.findMany({ select: { uid: true, name: true } }),
     ]);
-    const { watch, problems } = resolveWatchers(WATCHERS, users, treasuries);
+    const { watch, closers, problems } = resolveWatchers(WATCHERS, users, treasuries);
     for (const p of problems) this.log.warn(p);
     for (const [id, uids] of watch) {
-      if (uids.length) await this.prisma.user.update({ where: { id }, data: { notifyTreasuryIds: uids } });
+      if (!uids.length) continue;
+      await this.prisma.user.update({ where: { id }, data: { notifyTreasuryIds: uids, closeTreasuryIds: closers.get(id) ?? [] } });
     }
     // اسم لم يُعرف (تغيّر مثلاً): لا نلغي أحداً حتى لا تتوقف إشعاراته بصمت
     if (!problems.length) {
       await this.prisma.user.updateMany({
-        where: { id: { notIn: [...watch.keys()] }, notifyTreasuryIds: { isEmpty: false } }, data: { notifyTreasuryIds: [] },
+        where: { id: { notIn: [...watch.keys()] } }, data: { notifyTreasuryIds: [], closeTreasuryIds: [] },
       });
     }
     this.log.log(`watchers: ${watch.size}, treasuries: ${[...watch.values()].flat().length}, problems: ${problems.length}`);

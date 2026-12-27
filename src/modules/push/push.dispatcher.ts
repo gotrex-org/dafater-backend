@@ -1,9 +1,10 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { EventGroup, readyGroups } from './event-groups';
+import { readyGroups } from './event-groups';
+import { creatorOf, lookupNames } from './lookup-names';
 import { PushService } from './push.service';
 import { RequestTracker } from './request-tracker';
-import { CashRow, composeMessage, netChanges, Names } from './treasury-changes';
+import { CashRow, composeMessage, netChanges } from './treasury-changes';
 
 const TICK_MS = 3_000;
 const PURGE_EVERY_MS = 3_600_000;
@@ -35,15 +36,23 @@ export class PushDispatcher implements OnModuleInit, OnModuleDestroy {
       await this.dispatch();
       if (Date.now() - this.purgedAt > PURGE_EVERY_MS) {
         this.purgedAt = Date.now();
-        await this.prisma.treasuryEvent.deleteMany({
-          where: { processedAt: { lt: new Date(Date.now() - KEEP_DAYS * 86_400_000) } },
-        });
+        await this.purge();
       }
     } catch (e: any) {
       this.log.error(`dispatch failed: ${e?.message}`);
     } finally {
       this.running = false;
     }
+  }
+
+  // حدث لم يدخل بعد في تقفيل خزنته يبقى، مهما كان قديماً
+  private purge() {
+    const old = new Date(Date.now() - KEEP_DAYS * 86_400_000);
+    return this.prisma.$executeRaw`
+      DELETE FROM "TreasuryEvent" e WHERE e."processedAt" < ${old} AND NOT EXISTS (
+        SELECT 1 FROM "TreasuryClosing" c WHERE c."treasuryId" <> ALL(e."closedFor") AND c."treasuryId" IN (
+          (e."before"->>'treasuryId')::int, (e."before"->>'treasuryId2')::int,
+          (e."after"->>'treasuryId')::int, (e."after"->>'treasuryId2')::int))`;
   }
 
   private async dispatch() {
@@ -55,9 +64,11 @@ export class PushDispatcher implements OnModuleInit, OnModuleDestroy {
     if (!groups.length) return;
 
     // نعلّمها قبل الإرسال: الأسوأ إشعار ناقص لو السيرفر وقع، وليس إشعارات مكررة
-    await this.prisma.treasuryEvent.updateMany({
-      where: { id: { in: groups.flatMap((g) => g.events.map((e) => e.id)) } }, data: { processedAt: new Date() },
-    });
+    const processedAt = new Date();
+    await this.prisma.$transaction(groups.map((g) => this.prisma.treasuryEvent.updateMany({
+      where: { id: { in: g.events.map((e) => e.id) } },
+      data: { processedAt, groupId: g.events[0].id, actor: g.actor ?? null },
+    })));
 
     const users = await this.prisma.user.findMany({
       where: { notifyTreasuryIds: { isEmpty: false } },
@@ -68,12 +79,12 @@ export class PushDispatcher implements OnModuleInit, OnModuleDestroy {
       where: { uid: { in: users.flatMap((u) => u.notifyTreasuryIds) } },
       select: { id: true, uid: true, name: true, currency: true },
     });
-    const names = await this.names(groups);
+    const names = await lookupNames(this.prisma, groups.flatMap((g) => g.events));
 
     for (const g of groups) {
       for (const t of watched) {
         const changes = netChanges(g.events, t.id);
-        const actor = g.actor ?? this.creator(changes.map((c) => (c.before ? null : c.after!.createdById)), names.user);
+        const actor = g.actor ?? creatorOf(changes, names);
         const message = composeMessage(changes, t, names, actor);
         if (!message) continue;
         await Promise.all(users.filter((u) => u.notifyTreasuryIds.includes(t.uid)).map(async (u) => {
@@ -86,26 +97,4 @@ export class PushDispatcher implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  // بدون طلب معروف: الاسم فقط لو كل التغييرات إضافات سجلها نفس المستخدم
-  private creator(ids: (number | null)[], user: (id: number) => string | undefined) {
-    const [first] = ids;
-    return first && ids.every((i) => i === first) ? user(first) : undefined;
-  }
-
-  private async names(groups: EventGroup<Event>[]): Promise<Names & { user: (id: number) => string | undefined }> {
-    const rows = groups.flatMap((g) => g.events.flatMap((e) => [e.before, e.after])).filter((r): r is CashRow => !!r);
-    const ids = (f: (r: CashRow) => (number | null)[]) => [...new Set(rows.flatMap(f).filter((x): x is number => !!x))];
-    const select = { id: true, name: true } as const;
-    const [party, category, treasury, user] = await Promise.all([
-      this.prisma.party.findMany({ where: { id: { in: ids((r) => [r.partyId]) } }, select }),
-      this.prisma.expenseCategory.findMany({ where: { id: { in: ids((r) => [r.categoryId]) } }, select }),
-      this.prisma.treasuryAccount.findMany({ where: { id: { in: ids((r) => [r.treasuryId, r.treasuryId2]) } }, select }),
-      this.prisma.user.findMany({ where: { id: { in: ids((r) => [r.createdById]) } }, select }),
-    ]);
-    const lookup = (list: { id: number; name: string }[]) => {
-      const m = new Map(list.map((x) => [x.id, x.name]));
-      return (id: number) => m.get(id);
-    };
-    return { party: lookup(party), category: lookup(category), treasury: lookup(treasury), user: lookup(user) };
-  }
 }

@@ -3,6 +3,7 @@
 export interface CashRow {
   type: string;
   date: string;
+  createdAt?: string;
   partyId: number | null;
   categoryId: number | null;
   createdById: number | null;
@@ -99,7 +100,7 @@ function label(r: CashRow, treasuryId: number, names: Names): string {
   return parts.join(' · ');
 }
 
-function line(c: Change, treasuryId: number, currency: string, names: Names): string {
+export function describeChange(c: Change, treasuryId: number, currency: string, names: Names): string {
   if (c.before && c.after) {
     const from = cashOn(c.before, treasuryId);
     const to = cashOn(c.after, treasuryId);
@@ -127,7 +128,7 @@ export function composeMessage(
   const title = /^(ال)?خز/.test(treasury.name.trim()) ? treasury.name.trim() : `خزنة ${treasury.name.trim()}`;
   const lines: string[] = [];
   if (changes.length <= 3) {
-    lines.push(...changes.map((c) => line(c, treasury.id, treasury.currency, names)));
+    lines.push(...changes.map((c) => describeChange(c, treasury.id, treasury.currency, names)));
   } else {
     const count = (f: (c: Change) => boolean) => changes.filter(f).length;
     const kinds = [

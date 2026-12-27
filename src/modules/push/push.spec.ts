@@ -91,3 +91,11 @@ test('تحديد المتابعين بالاسم بلا تخمين', () => {
   assert.equal(resolveWatchers(w, [{ id: 1, name: 'مازن عامر' }, { id: 2, name: 'مازن عامر' }], t).watch.size, 0);
   assert.equal(resolveWatchers(w, [{ id: 1, name: 'مازن عامر' }], []).problems.length, 1);
 });
+
+test('التقفيل لمن حُدد له فقط، والإشعارات وحدها لا تكفي', () => {
+  const users = [{ id: 1, name: 'مازن عامر' }, { id: 2, name: 'يوسف' }];
+  const t = [{ uid: 'a', name: 'مكتب عبده باشا' }];
+  const r = resolveWatchers([{ user: 'مازن عامر', treasuries: ['عبده باشا'], closing: true }, { user: 'يوسف', treasuries: ['عبده باشا'] }], users, t);
+  assert.deepEqual([...r.closers], [[1, ['a']]]);
+  assert.equal(r.watch.size, 2);
+});

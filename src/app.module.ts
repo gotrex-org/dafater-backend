@@ -43,6 +43,7 @@ import { AssistantModule } from './modules/assistant/assistant.module';
 import { SettlementModule } from './modules/settlement/settlement.module';
 import { ChargeTypesModule } from './modules/charge-types/charge-types.module';
 import { PushModule } from './modules/push/push.module';
+import { TreasuryClosingsModule } from './modules/treasury-closings/treasury-closings.module';
 
 @Module({
   imports: [
@@ -93,6 +94,7 @@ import { PushModule } from './modules/push/push.module';
     SettlementModule,
     ChargeTypesModule,
     PushModule,
+    TreasuryClosingsModule,
   ],
   providers: [
     // Rate limit first, then JWT (authenticate), then RBAC (authorize)
