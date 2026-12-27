@@ -13,7 +13,6 @@ export class CreateUserDto {
   @IsOptional() @IsArray() @IsString({ each: true }) views?: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) ledgerPartyIds?: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) treasuryIds?: string[];
-  @IsOptional() @IsArray() @IsString({ each: true }) notifyTreasuryIds?: string[];
   @IsOptional() @IsEnum(UserRole) role?: UserRole;
   @IsOptional() @IsString() partyId?: string;
 }
@@ -26,7 +25,6 @@ export class UpdateUserDto {
   @IsOptional() @IsArray() @IsString({ each: true }) views?: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) ledgerPartyIds?: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) treasuryIds?: string[];
-  @IsOptional() @IsArray() @IsString({ each: true }) notifyTreasuryIds?: string[];
   @IsOptional() @IsEnum(UserRole) role?: UserRole;
   @IsOptional() @IsString() partyId?: string;
 }

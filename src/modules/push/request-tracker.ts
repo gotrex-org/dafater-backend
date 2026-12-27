@@ -5,7 +5,7 @@ import { finalize } from 'rxjs/operators';
 export interface TrackedRequest { id: number; userName?: string; start: number; end: number | null }
 
 // طلبات لا تكتب حركات مالية
-const SKIP = new Set(['auth', 'push', 'assistant']);
+const SKIP = new Set(['auth', 'push', 'notifications', 'assistant']);
 const KEEP_MS = 5 * 60_000;
 
 /** طلبات الكتابة الجارية والحديثة: منها نعرف مَن نفّذ الحركة ومتى انتهت عمليته. */

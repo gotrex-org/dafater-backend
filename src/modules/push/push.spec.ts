@@ -4,6 +4,7 @@ import { CashRow, composeMessage, netChanges } from './treasury-changes';
 import { readyGroups } from './event-groups';
 import { RequestTracker } from './request-tracker';
 import { PUSH_HOSTS } from './dto/push.dto';
+import { resolveWatchers } from './resolve-watchers';
 
 const row = (o: Partial<CashRow> = {}): CashRow => ({
   type: 'تحصيل', date: '2026-12-27', partyId: 1, categoryId: null, createdById: 9,
@@ -79,4 +80,14 @@ test('اسم الخزنة لا يتكرر في العنوان', () => {
 });
 test('النوع المحفوظ بالإنجليزية يظهر بالعربية', () => {
   assert.equal(msg([{ before: null, after: row({ type: 'driverFreight', partyId: null }) }])!.body, 'دخل 50,000 ج · ناولون سائق');
+});
+test('تحديد المتابعين بالاسم بلا تخمين', () => {
+  const w = [{ user: 'مازن عامر', treasuries: ['عبده باشا'] }];
+  const t = [{ uid: 'a', name: 'خزنه مكتب عبده باشا' }, { uid: 'b', name: 'الرئيسية' }, { uid: 'c', name: 'مكتب عبده  باشا دولار' }];
+  const ok = resolveWatchers(w, [{ id: 1, name: 'مازن' }, { id: 2, name: ' مازن  عامر ' }], t);
+  assert.deepEqual([...ok.watch], [[2, ['a', 'c']]]);
+  assert.equal(ok.problems.length, 0);
+  assert.equal(resolveWatchers(w, [{ id: 1, name: 'مازن' }], t).problems.length, 1);
+  assert.equal(resolveWatchers(w, [{ id: 1, name: 'مازن عامر' }, { id: 2, name: 'مازن عامر' }], t).watch.size, 0);
+  assert.equal(resolveWatchers(w, [{ id: 1, name: 'مازن عامر' }], []).problems.length, 1);
 });

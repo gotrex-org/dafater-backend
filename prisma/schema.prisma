@@ -124,7 +124,7 @@ model User {
   ledgerPartyIds String[] @default([])
   // UIDs of treasuries this user can see/transact against; empty = all treasuries
   treasuryIds    String[] @default([])
-  // UIDs of treasuries whose movements are pushed to this user's phone; empty = none
+  // خزن تصل إشعاراتها لهذا المستخدم — تُكتب من modules/push/watchers.config.ts فقط
   notifyTreasuryIds String[] @default([])
   // Incremented to revoke all outstanding JWTs (e.g. on PIN change / forced logout)
   tokenVersion   Int      @default(0)
@@ -145,6 +145,7 @@ model User {
   deleteRequests        DeleteRequest[]
   sessions              Session[]
   pushSubscriptions     PushSubscription[]
+  notifications         Notification[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -1685,6 +1686,22 @@ model PushSubscription {
   createdAt DateTime @default(now())
 
   @@index([userId])
+}
+
+// إشعار محفوظ لمستخدم (الجرس وصفحة الإشعارات). readAt فارغ = غير مقروء.
+model Notification {
+  id        Int       @id @default(autoincrement())
+  uid       String    @unique @default(cuid())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    Int
+  title     String
+  body      String
+  url       String?
+  createdAt DateTime  @default(now())
+  readAt    DateTime?
+
+  @@index([userId, createdAt])
+  @@index([userId, readAt])
 }
 
 // مفاتيح VAPID — سطر واحد يتولد أول مرة. تغييرها يلغي كل الأجهزة المفعّلة.

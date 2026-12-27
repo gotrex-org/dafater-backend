@@ -60,8 +60,8 @@ export class PushDispatcher implements OnModuleInit, OnModuleDestroy {
     });
 
     const users = await this.prisma.user.findMany({
-      where: { notifyTreasuryIds: { isEmpty: false }, pushSubscriptions: { some: {} } },
-      select: { notifyTreasuryIds: true, pushSubscriptions: true },
+      where: { notifyTreasuryIds: { isEmpty: false } },
+      select: { id: true, notifyTreasuryIds: true, pushSubscriptions: true },
     });
     if (!users.length) return;
     const watched = await this.prisma.treasuryAccount.findMany({
@@ -76,8 +76,12 @@ export class PushDispatcher implements OnModuleInit, OnModuleDestroy {
         const actor = g.actor ?? this.creator(changes.map((c) => (c.before ? null : c.after!.createdById)), names.user);
         const message = composeMessage(changes, t, names, actor);
         if (!message) continue;
-        const targets = users.filter((u) => u.notifyTreasuryIds.includes(t.uid)).flatMap((u) => u.pushSubscriptions);
-        await Promise.all(targets.map((s) => this.push.send(s, { ...message, url: `/treasury?t=${t.uid}` })));
+        await Promise.all(users.filter((u) => u.notifyTreasuryIds.includes(t.uid)).map(async (u) => {
+          const url = `/treasury?t=${t.uid}`;
+          // يُحفظ للجرس حتى لو لم يفعّل أي جهاز. رقمه في الرابط ليُعلَّم مقروءاً عند فتحه من الموبايل.
+          const saved = await this.prisma.notification.create({ data: { userId: u.id, ...message, url }, select: { uid: true } });
+          await Promise.all(u.pushSubscriptions.map((s) => this.push.send(s, { ...message, url: `${url}&n=${saved.uid}` })));
+        }));
       }
     }
   }
