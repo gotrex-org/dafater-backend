@@ -19,6 +19,7 @@ function fmt(u: any) {
     views: u.views,
     ledgerPartyIds: u.ledgerPartyIds ?? [],
     treasuryIds: u.treasuryIds ?? [],
+    notifyTreasuryIds: u.notifyTreasuryIds ?? [],
     role: u.role,
     createdAt: u.createdAt,
     lastSeenAt,

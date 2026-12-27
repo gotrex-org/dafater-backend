@@ -124,6 +124,8 @@ model User {
   ledgerPartyIds String[] @default([])
   // UIDs of treasuries this user can see/transact against; empty = all treasuries
   treasuryIds    String[] @default([])
+  // UIDs of treasuries whose movements are pushed to this user's phone; empty = none
+  notifyTreasuryIds String[] @default([])
   // Incremented to revoke all outstanding JWTs (e.g. on PIN change / forced logout)
   tokenVersion   Int      @default(0)
   role         UserRole @default(STAFF)
@@ -142,6 +144,7 @@ model User {
   invoiceEditRequests   InvoiceEditRequest[]
   deleteRequests        DeleteRequest[]
   sessions              Session[]
+  pushSubscriptions     PushSubscription[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -1666,4 +1669,39 @@ model ContractorTripLoad {
 
   @@index([tripId])
   @@index([invoiceId, productId])
+}
+
+// ------------------------------ إشعارات الخزنة على الموبايل ------------------------------
+
+// جهاز (متصفح) فعّل عليه المستخدم الإشعارات — مستقل عن جلسة الدخول.
+model PushSubscription {
+  id        Int      @id @default(autoincrement())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    Int
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+// مفاتيح VAPID — سطر واحد يتولد أول مرة. تغييرها يلغي كل الأجهزة المفعّلة.
+model PushKey {
+  id         Int    @id @default(1)
+  publicKey  String
+  privateKey String
+}
+
+// تغيير في حركة خزنة عليها متابع. يكتبه trigger ‏treasury_event_log وليس الكود.
+model TreasuryEvent {
+  id          Int       @id @default(autoincrement())
+  txid        String
+  before      Json?
+  after       Json?
+  at          DateTime
+  processedAt DateTime?
+
+  @@index([processedAt])
 }

@@ -67,6 +67,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       views: user.views,
       ledgerPartyIds: user.ledgerPartyIds ?? [],
       treasuryIds: user.treasuryIds ?? [],
+      notifyTreasuryIds: user.notifyTreasuryIds ?? [],
       role: user.role,
       partyId: user.party?.uid,
       partyIntId: user.party?.id,
