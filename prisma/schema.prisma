@@ -126,6 +126,10 @@ model User {
   ledgerPartyIds String[] @default([])
   // UIDs of treasuries this user can see/transact against; empty = all treasuries
   treasuryIds    String[] @default([])
+  // خزن تصل إشعاراتها لهذا المستخدم — تُكتب من modules/push/watchers.config.ts فقط
+  notifyTreasuryIds String[] @default([])
+  // خزن يقفلها هذا المستخدم — من watchers.config.ts فقط أيضاً
+  closeTreasuryIds String[] @default([])
   // Incremented to revoke all outstanding JWTs (e.g. on PIN change / forced logout)
   tokenVersion   Int      @default(0)
   role         UserRole @default(STAFF)
@@ -144,6 +148,9 @@ model User {
   invoiceEditRequests   InvoiceEditRequest[]
   deleteRequests        DeleteRequest[]
   sessions              Session[]
+  pushSubscriptions     PushSubscription[]
+  notifications         Notification[]
+  treasuryClosings      TreasuryClosing[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -268,6 +275,7 @@ model TreasuryAccount {
   dealItemFreightPayments DealItem[] @relation("DealItemFreightTreasury")
   dealItemTeaPayments     DealItem[] @relation("DealItemTeaTreasury")
   dollarTxs         DollarAgentTx[]
+  closings          TreasuryClosing[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1679,4 +1687,76 @@ model ContractorTripLoad {
 
   @@index([tripId])
   @@index([invoiceId, productId])
+}
+
+// ------------------------------ إشعارات الخزنة على الموبايل ------------------------------
+
+// جهاز (متصفح) فعّل عليه المستخدم الإشعارات — مستقل عن جلسة الدخول.
+model PushSubscription {
+  id        Int      @id @default(autoincrement())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    Int
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+// إشعار محفوظ لمستخدم (الجرس وصفحة الإشعارات). readAt فارغ = غير مقروء.
+model Notification {
+  id        Int       @id @default(autoincrement())
+  uid       String    @unique @default(cuid())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    Int
+  title     String
+  body      String
+  url       String?
+  createdAt DateTime  @default(now())
+  readAt    DateTime?
+
+  @@index([userId, createdAt])
+  @@index([userId, readAt])
+}
+
+// مفاتيح VAPID — سطر واحد يتولد أول مرة. تغييرها يلغي كل الأجهزة المفعّلة.
+model PushKey {
+  id         Int    @id @default(1)
+  publicKey  String
+  privateKey String
+}
+
+// تغيير في حركة خزنة عليها متابع. يكتبه trigger ‏treasury_event_log وليس الكود.
+model TreasuryEvent {
+  id          Int       @id @default(autoincrement())
+  txid        String
+  before      Json?
+  after       Json?
+  at          DateTime
+  processedAt DateTime?
+  groupId     Int?
+  actor       String?
+  closedFor   Int[]     @default([])
+
+  @@index([processedAt])
+}
+
+// تقفيل الخزنة: لا يُعدل ولا يُحذف. prevId = التقفيل السابق لنفس الخزنة (0 لأول تقفيل)
+model TreasuryClosing {
+  id         Int             @id @default(autoincrement())
+  uid        String          @unique @default(cuid())
+  treasury   TreasuryAccount @relation(fields: [treasuryId], references: [id], onDelete: Cascade)
+  treasuryId Int
+  user       User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userId     Int?
+  prevId     Int             @default(0)
+  system     Float
+  actual     Float
+  oldChanges Int             @default(0)
+  note       String?
+  createdAt  DateTime        @default(now())
+
+  @@unique([treasuryId, prevId])
 }

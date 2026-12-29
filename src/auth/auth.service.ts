@@ -62,6 +62,8 @@ export class AuthService {
         views: user.views,
         ledgerPartyIds: user.ledgerPartyIds ?? [],
         treasuryIds: user.treasuryIds ?? [],
+        notifyTreasuryIds: user.notifyTreasuryIds ?? [],
+        closeTreasuryIds: user.closeTreasuryIds ?? [],
         role: user.role,
         settlementLinked: !!user.partner,
         ...(user.party ? { partyId: user.party.uid, partyName: user.party.name } : {}),
