@@ -17,6 +17,7 @@ type OwnedTxn = {
   partnerVehicleId?: number | null;
   partnerManifestId?: number | null;
   partnerTruckId?: number | null;
+  manifestAuto?: string | null;
 };
 
 const CLEARANCE_TYPES = ['جمارك', 'سداد مخلّص'];
@@ -27,6 +28,7 @@ export function txnOwner(t: OwnedTxn): string | null {
   if (t.dealId) return 'عملية البيع الخارجي';
   if (t.returnId) return 'المرتجع';
   if (t.discountId) return 'شاشة الخصومات';
+  if (t.manifestAuto) return 'كشف العربية';
   if (t.contractorTripId || t.contractorLoadId) return 'نقلة المقاول';
   if (t.partnerItemId || t.partnerCapitalId || t.partnerPaymentId || t.partnerVehicleId || t.partnerManifestId || t.partnerTruckId) {
     return 'التصفية';

@@ -4,6 +4,7 @@ import { CreateDealDto, DealCommissionDto } from './dto/deals.dto';
 import { DealsRepository } from './deals.repository';
 import { PrismaService } from '../../prisma/prisma.service';
 import { propagateDocParty } from '../../common/manifest-trip-sync';
+import { syncDocCosts, syncManifestCosts } from '../../common/manifest-costs';
 
 @Injectable()
 export class DealsService {
@@ -19,9 +20,15 @@ export class DealsService {
     if (prev && deal && deal.clientId !== prev.clientId) {
       await propagateDocParty(this.prisma, { dealId: prev.id }, prev.clientId, deal.clientId);
     }
+    if (prev) await syncDocCosts(this.prisma, { dealId: prev.id }, createdById);
     return deal;
   }
   updateCommission(uid: string, dto: DealCommissionDto) { return this.repo.updateCommission(uid, dto); }
-  remove(id: string) { return this.repo.remove(id); }
+  async remove(id: string) {
+    const trucks = await this.prisma.manifest.findMany({ where: { deal: { uid: id } }, select: { id: true } });
+    const res = await this.repo.remove(id);
+    for (const t of trucks) await syncManifestCosts(this.prisma, t.id);
+    return res;
+  }
   peekNextNo(clientUid: string) { return this.repo.peekNextNo(clientUid); }
 }

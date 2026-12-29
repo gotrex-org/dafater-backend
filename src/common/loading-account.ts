@@ -1,14 +1,14 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 
 /**
- * حساب «مصروفات التحميل» — حساب واحد (Party بدور LOADING) يتعمل تلقائي أول مرة.
+ * حساب «العمالة» — حساب واحد (Party بدور LOADING) يتعمل تلقائي أول مرة: تحميل وشفتنة العربيات.
  *   تحميل عربية على الحساب = حركة «مصروف شحن» (shipKind LOADING) مربوطة بالعربية، بدون خزنة:
  *     له (credit) + expAmt، فتدخل تكاليف العربية وربح الشحن ساعة تسجيلها.
  *   السداد = «سداد تحميل» من خزنة بالجنيه: عليه (debit) + خروج نقدية، ومش مصروف تاني.
  * الرصيد (له) = التحميل − المسدّد، وهو نفس رصيده في ميزان المراجعة.
  */
-export const LOADING_ACCOUNT_NAME = 'مصروفات التحميل';
-export const LOADING_PAY_TYPE = 'سداد تحميل';
+export const LOADING_ACCOUNT_NAME = 'العمالة';
+export const LOADING_PAY_TYPE = 'سداد عمالة';
 
 type Db = PrismaClient | Prisma.TransactionClient;
 

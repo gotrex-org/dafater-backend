@@ -4,7 +4,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { BalancesService } from '../balances/balances.service';
 import { SettlementService } from '../settlement/settlement.service';
 import { LEDGER_TYPES } from '../settlement/settlement-ledger.repository';
-import { computeVehicleProfits, DEAL_FREIGHT_TX_TYPE, FREIGHT_TX_TYPE, SHIP_KIND_LABEL, SHIPPING_EXPENSE_TX_TYPE, shipKindOf } from '../../common/vehicle-profit';
+import { computeVehicleProfits, DEAL_FREIGHT_TX_TYPE, FREIGHT_TX_TYPE, SHIP_KIND_LABEL, SHIPPING_EXPENSE_TX_TYPE, shipKindOf, isCartonRecovery } from '../../common/vehicle-profit';
 import { agentRates } from '../../common/agent-rate';
 import { rateAtDate } from '../../common/usd-fifo';
 import { INVOICE_CONTRACTOR_FREIGHT_TYPE } from '../../common/activity';
@@ -12,6 +12,8 @@ import { INVOICE_CONTRACTOR_FREIGHT_TYPE } from '../../common/activity';
 // حركات المصاريف اللي بتتوزّع على النشاطين في تقريري التجارة والشحن.
 // «ناولون مقاول» = ناولون نقلة عند مقاول النوالين الداخلية: بدون خزنة، فمبلغه في expAmt.
 const EXPENSE_TYPES = ['مصروف', 'مصروف مخزن', 'ناولون مقاول', SHIPPING_EXPENSE_TX_TYPE];
+
+const CARTON_RECOVERY_LABEL = 'استرداد الكراتين (شفتنة على العملاء)';
 
 // Business-intelligence reports aggregated from invoices/returns. The app's scale (a few
 // thousand rows) makes in-memory aggregation simpler and fast enough vs. raw SQL.
@@ -359,7 +361,7 @@ export class ReportsService {
 
     const charges = await this.prisma.invoiceCharge.findMany({
       where: { invoice: { fake: false, pending: false, ...dateWhere } },
-      select: { qty: true, price: true, chargeType: { select: { name: true } }, invoice: { select: { kind: true } } },
+      select: { qty: true, price: true, chargeType: { select: { name: true } }, invoice: { select: { kind: true, manifests: { where: { shiftCartons: { gt: 0 } }, select: { id: true } } } } },
     });
     const legacy = await this.prisma.invoiceItem.findMany({
       where: { product: { service: true }, invoice: { fake: false, pending: false, ...dateWhere } },
@@ -368,15 +370,18 @@ export class ReportsService {
     // بنود الشحن على عمليات البيع الخارجي — إيراد على العميل زي فاتورة البيع.
     const dealCharges = await this.prisma.dealCharge.findMany({
       where: { deal: dateWhere },
-      select: { qty: true, price: true, chargeType: { select: { name: true } } },
+      select: { qty: true, price: true, chargeType: { select: { name: true } }, deal: { select: { manifests: { where: { shiftCartons: { gt: 0 } }, select: { id: true } } } } },
     });
     const incomeBy = new Map<string, number>();
     const purchaseChargesBy = new Map<string, number>();
+    // شفتنة على العميل: إيراد لو على عربيتها شفتنة في كشفها، وإلا استرداد ثمن كراتين من مصاريف المخزن.
+    let cartonRecovery = 0;
     for (const c of [
-      ...charges.map((c) => ({ name: c.chargeType.name, total: c.qty * c.price, kind: c.invoice.kind })),
-      ...legacy.map((l) => ({ name: l.product.name, total: l.qty * l.price, kind: l.invoice.kind })),
-      ...dealCharges.map((c) => ({ name: c.chargeType.name, total: c.qty * c.price, kind: InvoiceKind.SALE })),
+      ...charges.map((c) => ({ name: c.chargeType.name, total: c.qty * c.price, kind: c.invoice.kind, shifted: c.invoice.manifests.length > 0 })),
+      ...legacy.map((l) => ({ name: l.product.name, total: l.qty * l.price, kind: l.invoice.kind, shifted: false })),
+      ...dealCharges.map((c) => ({ name: c.chargeType.name, total: c.qty * c.price, kind: InvoiceKind.SALE, shifted: c.deal.manifests.length > 0 })),
     ]) {
+      if (!c.shifted && isCartonRecovery(c.name, c.kind)) { cartonRecovery += c.total; continue; }
       const m = c.kind === InvoiceKind.SALE ? incomeBy : purchaseChargesBy;
       m.set(c.name, (m.get(c.name) ?? 0) + c.total);
     }
@@ -453,6 +458,7 @@ export class ReportsService {
     };
     const vehicleCostsTotal = rent + customs + vehicleCosts.loadingTotal + driverExtras + invoiceFreight + vehicleCosts.purchaseChargesTotal;
 
+    if (Math.abs(cartonRecovery) > 0.001) warehouseBy.set(CARTON_RECOVERY_LABEL, -cartonRecovery);
     const warehouseExpenses = list(warehouseBy);
     const warehouseTotal = total(warehouseExpenses);
 
@@ -770,7 +776,7 @@ export class ReportsService {
       if (!g || !name) continue;
       // الناولون على حساب مورد مصروف بدون حركة خزنة، فقيمته في حساب المورد.
       const amt = r.type === 'ناولون سائق على مورد' || r.type === 'ناولون مقاول' || r.type === INVOICE_CONTRACTOR_FREIGHT_TYPE
-        || (r.type === SHIPPING_EXPENSE_TX_TYPE && !r.cashOut && !r.cashIn) // تحميل على حساب «مصروفات التحميل»
+        || (r.type === SHIPPING_EXPENSE_TX_TYPE && !r.cashOut && !r.cashIn) // تحميل أو شفتنة على حساب بدون خزنة
         ? (Number(r.credit) || 0) - (Number(r.debit) || 0)
         : (Number(r.cashOut) || 0) - (Number(r.cashIn) || 0);
       groups[g].set(name, (groups[g].get(name) ?? 0) + amt);

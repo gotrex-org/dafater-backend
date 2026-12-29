@@ -2,7 +2,10 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { PrismaService } from '../../prisma/prisma.service';
 import { computeVehicleProfits, SHIP_KIND_LABEL, SHIPPING_EXPENSE_TX_TYPE } from '../../common/vehicle-profit';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { CreateManifestDto, LoadingDto, LoadingPaymentDto, ShippingExpenseDto, UpdateManifestDto } from './dto/manifests.dto';
+import { randomUUID } from 'crypto';
+import { CartonsTopupDto, CreateManifestDto, LoadingPaymentDto, ShippingExpenseDto, UpdateManifestDto } from './dto/manifests.dto';
+import { CARTONS_TOPUP_TYPE, cartonsAccount } from '../../common/cartons-account';
+import { lastShiftRates, shiftPreview, syncDocCosts, syncManifestCosts } from '../../common/manifest-costs';
 import { LOADING_PAY_TYPE, loadingAccount } from '../../common/loading-account';
 import { ManifestsRepository } from './manifests.repository';
 import { DriversService } from '../drivers/drivers.service';
@@ -31,7 +34,9 @@ export class ManifestsService {
     const rows = await computeVehicleProfits(this.prisma, gte || lt ? { date: { gte, lt } } : {});
     const kinds = ['LOADING', 'SHIFTING', 'EVICTION', 'OTHER'] as const;
     return rows.map((r) => {
-      const byKind = Object.fromEntries(kinds.map((k) => [k, r.vehicleExpenses.lines.filter((l) => l.kind === k)])) as Record<(typeof kinds)[number], typeof r.vehicleExpenses.lines>;
+      // المبني من كشف العربية للقراءة هنا، ويتعدّل من الكشف.
+      const vehicleLines = r.vehicleExpenses.lines.map((l) => ({ ...l, readOnly: l.auto }));
+      const byKind = Object.fromEntries(kinds.map((k) => [k, vehicleLines.filter((l) => l.kind === k)])) as Record<(typeof kinds)[number], typeof vehicleLines>;
       const freightAsOther = r.freight.lines.map((l) => ({
         id: l.id, date: l.date, category: `ناولون فاتورة #${l.invoiceNo}`, kind: 'OTHER' as const,
         amount: l.amount, note: l.note, treasury: l.treasury, readOnly: true,
@@ -61,6 +66,7 @@ export class ManifestsService {
       if (dto.shipKind !== 'LOADING') throw new BadRequestException('الترحيل على الحساب للتحميل فقط');
       return this.addLoading(uid, { amount: dto.amount, date: dto.date, note: dto.note }, createdById);
     }
+    if (dto.shipKind === 'SHIFTING') throw new BadRequestException('الشفتنة تُسجَّل من كشف العربية وتُخصم من رصيد الكراتين');
     if (!dto.treasuryId) throw new BadRequestException('اختر الخزنة');
     const [m, tr] = await Promise.all([
       this.prisma.manifest.findUnique({ where: { uid }, select: { id: true, no: true } }),
@@ -83,10 +89,10 @@ export class ManifestsService {
   }
 
   /**
-   * تحميل العربية على حساب «مصروفات التحميل» (بدون خزنة): له على الحساب، ويدخل تكاليف العربية
+   * تحميل العربية على حساب «العمالة» (بدون خزنة): له على الحساب، ويدخل تكاليف العربية
    * في عمود «تحميل» وربح الشحن. يتسدّد بعدين من التاب أو من صرف النقدية.
    */
-  async addLoading(uid: string, dto: LoadingDto, createdById?: number) {
+  private async addLoading(uid: string, dto: { amount: number; date: string; note?: string }, createdById?: number) {
     if (!(dto.amount > 0)) throw new BadRequestException('اكتب مبلغ التحميل');
     const m = await this.prisma.manifest.findUnique({ where: { uid }, select: { id: true, no: true } });
     if (!m) throw new NotFoundException('الكشف غير موجود');
@@ -104,18 +110,17 @@ export class ManifestsService {
   }
 
   /**
-   * تاب «مصروفات التحميل»: حركات الحساب في الفترة برصيد تراكمي يبدأ من رصيد ما قبلها.
-   * التحميل له (credit) والسداد عليه (debit)، فالرصيد = له − عليه (المتبقي للسداد).
+   * كشف حساب «العمالة» أو «رصيد الكراتين»: حركات الفترة برصيد تراكمي يبدأ من رصيد ما قبلها.
+   * sign = 1: الرصيد = له − عليه (المتبقي للعمالة) · sign = −1: عليه − له (المتاح من الكراتين).
    */
-  async loadingStatement(from?: string, to?: string) {
+  private async accountStatement(acc: { id: number; uid: string; name: string; opening: number }, sign: 1 | -1, from?: string, to?: string) {
     const valid = (s?: string) => (s && !Number.isNaN(new Date(s).getTime()) ? new Date(s) : undefined);
     const gte = valid(from);
     const toD = valid(to);
     const lt = toD ? new Date(toD.getTime() + 86400000) : undefined;
-    const acc = await loadingAccount(this.prisma);
     const sum = async (where: Record<string, unknown>) => {
       const a = await this.prisma.transaction.aggregate({ where: { partyId: acc.id, ...where }, _sum: { credit: true, debit: true } });
-      return (a._sum.credit || 0) - (a._sum.debit || 0);
+      return sign * ((a._sum.credit || 0) - (a._sum.debit || 0));
     };
     const [opening, total, txs] = await Promise.all([
       gte ? sum({ date: { lt: gte } }) : Promise.resolve(0),
@@ -123,37 +128,113 @@ export class ManifestsService {
       this.prisma.transaction.findMany({
         where: { partyId: acc.id, ...(gte || lt ? { date: { gte, lt } } : {}) },
         select: {
-          uid: true, date: true, type: true, note: true, credit: true, debit: true,
+          uid: true, date: true, type: true, note: true, credit: true, debit: true, groupId: true, shipKind: true, manifestAuto: true,
           treasury: { select: { name: true } },
-          manifest: { select: { uid: true, no: true, vehicleNo: true, trailerNo: true, vehicleLabel: true, clientName: true, items: { select: { name: true, qty: true } } } },
+          manifest: { select: { uid: true, no: true, vehicleNo: true, trailerNo: true, vehicleLabel: true, clientName: true, shiftCartons: true, shiftPrice: true, shiftLabor: true, items: { select: { name: true, qty: true } } } },
         },
         orderBy: [{ date: 'asc' }, { id: 'asc' }],
       }),
     ]);
-    // رصيد الحساب الافتتاحي (+ = عليه) بيقلّل المتبقي.
-    const base = -(acc.opening || 0);
+    // رصيد الحساب الافتتاحي (+ = عليه).
+    const base = -sign * (acc.opening || 0);
     let bal = base + opening;
-    let loaded = 0;
-    let paid = 0;
     const rows = txs.map((t) => {
-      const credit = t.credit || 0;
-      const debit = t.debit || 0;
-      bal += credit - debit;
-      loaded += credit;
-      paid += debit;
-      const loading = t.type === SHIPPING_EXPENSE_TX_TYPE;
-      return {
-        id: t.uid, date: t.date, type: t.type, note: t.note,
-        kind: loading ? 'LOADING' as const : t.type === LOADING_PAY_TYPE ? 'PAYMENT' as const : 'OTHER' as const,
-        credit, debit, balance: bal,
-        treasury: t.treasury?.name ?? null,
-        manifest: t.manifest,
-      };
+      bal += sign * ((t.credit || 0) - (t.debit || 0));
+      return { ...t, balance: bal };
     });
-    return { account: { id: acc.uid, name: acc.name }, opening: base + opening, loaded, paid, closing: bal, balance: base + total, rows };
+    return { account: { id: acc.uid, name: acc.name }, opening: base + opening, closing: bal, balance: base + total, rows };
   }
 
-  /** سداد من رصيد «مصروفات التحميل» — يخرج من خزنة بالجنيه، وعليه على الحساب (مش مصروف تاني). */
+  /** تاب «العمالة»: التحميل والشفتنة له والسداد عليه، فالرصيد = المتبقي للسداد. */
+  async loadingStatement(from?: string, to?: string) {
+    const s = await this.accountStatement(await loadingAccount(this.prisma), 1, from, to);
+    return {
+      ...s,
+      loaded: s.rows.reduce((n, r) => n + (r.credit || 0), 0),
+      paid: s.rows.reduce((n, r) => n + (r.debit || 0), 0),
+      rows: s.rows.map((t) => ({
+        id: t.uid, date: t.date, type: t.type, note: t.note,
+        kind: t.type === SHIPPING_EXPENSE_TX_TYPE ? (t.shipKind === 'SHIFTING' ? 'SHIFTING' as const : 'LOADING' as const)
+          : t.type === LOADING_PAY_TYPE ? 'PAYMENT' as const : 'OTHER' as const,
+        auto: !!t.manifestAuto,
+        credit: t.credit, debit: t.debit, balance: t.balance,
+        treasury: t.treasury?.name ?? null, manifest: t.manifest,
+      })),
+    };
+  }
+
+  /** تاب «الكراتين»: المسجّل يزيد الرصيد، وشفتنة العربيات تتخصم منه. */
+  async cartonsStatement(from?: string, to?: string) {
+    const s = await this.accountStatement(await cartonsAccount(this.prisma), -1, from, to);
+    const groups = s.rows.map((r) => r.groupId).filter((g): g is string => !!g);
+    // اللي دفع لمورد الكراتين مباشرة: الرجل التانية من نفس العملية.
+    const payers = groups.length
+      ? await this.prisma.transaction.findMany({ where: { groupId: { in: groups }, type: CARTONS_TOPUP_TYPE, credit: { gt: 0 } }, select: { groupId: true, party: { select: { name: true } } } })
+      : [];
+    const payerOf = new Map(payers.map((p) => [p.groupId, p.party?.name ?? null]));
+    const { price } = await lastShiftRates(this.prisma);
+    return {
+      ...s, price,
+      added: s.rows.reduce((n, r) => n + (r.debit || 0), 0),
+      used: s.rows.reduce((n, r) => n + (r.credit || 0), 0),
+      rows: s.rows.map((t) => ({
+        id: t.uid, date: t.date, type: t.type, note: t.note,
+        kind: t.type === CARTONS_TOPUP_TYPE ? 'TOPUP' as const : t.manifestAuto ? 'SHIFTING' as const : 'OTHER' as const,
+        added: t.debit, used: t.credit, balance: t.balance,
+        treasury: t.treasury?.name ?? null, payer: t.groupId ? payerOf.get(t.groupId) ?? null : null, manifest: t.manifest,
+      })),
+    };
+  }
+
+  /** تسجيل رصيد كراتين: من خزنة بالجنيه، أو عميل/مورد دفع لمورد الكراتين (له على حسابه، بدون خزنة). */
+  async topupCartons(dto: CartonsTopupDto, createdById?: number) {
+    if (!(dto.amount > 0)) throw new BadRequestException('اكتب المبلغ');
+    if (!!dto.treasuryId === !!dto.partyId) throw new BadRequestException('اختر الخزنة، أو العميل أو المورد الذي دفع');
+    const acc = await cartonsAccount(this.prisma);
+    const base = { date: new Date(dto.date), type: CARTONS_TOPUP_TYPE, note: dto.note?.trim() || null, ...(createdById ? { createdById } : {}) };
+    if (dto.treasuryId) {
+      const tr = await this.prisma.treasuryAccount.findUnique({ where: { uid: dto.treasuryId }, select: { id: true, name: true, currency: true } });
+      if (!tr) throw new BadRequestException('اختر الخزنة');
+      if (tr.currency !== 'EGP') throw new BadRequestException('رصيد الكراتين بالجنيه. اختر خزنة بالجنيه');
+      const tx = await this.prisma.transaction.create({ data: { ...base, partyId: acc.id, treasuryId: tr.id, debit: dto.amount, cashOut: dto.amount }, select: { uid: true } });
+      return { id: tx.uid, summary: `رصيد كراتين ${dto.amount} ج من خزينة ${tr.name}` };
+    }
+    const p = await this.prisma.party.findUnique({ where: { uid: dto.partyId }, select: { id: true, name: true, role: true, currency: true } });
+    if (!p || (p.role !== 'CLIENT' && p.role !== 'SUPPLIER')) throw new BadRequestException('اختر العميل أو المورد');
+    if (p.currency !== 'EGP') throw new BadRequestException('رصيد الكراتين بالجنيه. اختر حساباً بالجنيه');
+    const groupId = randomUUID();
+    const [tx] = await this.prisma.$transaction([
+      this.prisma.transaction.create({ data: { ...base, partyId: acc.id, debit: dto.amount, groupId }, select: { uid: true } }),
+      this.prisma.transaction.create({ data: { ...base, note: base.note ?? 'دفع ثمن كراتين لمورد الكراتين', partyId: p.id, credit: dto.amount, groupId } }),
+    ]);
+    return { id: tx.uid, summary: `رصيد كراتين ${dto.amount} ج دفعه ${p.name}` };
+  }
+
+  async removeCartonsTopup(txUid: string) {
+    const t = await this.prisma.transaction.findUnique({ where: { uid: txUid }, select: { id: true, type: true, groupId: true } });
+    if (!t || t.type !== CARTONS_TOPUP_TYPE) throw new NotFoundException('الحركة غير موجودة. ربما تم حذفها من قبل');
+    await this.prisma.transaction.deleteMany({ where: t.groupId ? { groupId: t.groupId } : { id: t.id } });
+    return { ok: true, summary: 'حذف رصيد كراتين' };
+  }
+
+  async shiftPreview(q: { invoiceId?: string; dealId?: string; manifestId?: string; load?: string }) {
+    const [inv, deal, m] = await Promise.all([
+      q.invoiceId ? this.prisma.invoice.findUnique({ where: { uid: q.invoiceId }, select: { id: true } }) : null,
+      q.dealId ? this.prisma.deal.findUnique({ where: { uid: q.dealId }, select: { id: true } }) : null,
+      q.manifestId ? this.prisma.manifest.findUnique({ where: { uid: q.manifestId }, select: { id: true } }) : null,
+    ]);
+    return shiftPreview(this.prisma, { invoiceId: inv?.id, dealId: deal?.id }, Number(q.load) || 0, m?.id);
+  }
+
+  /** العدد اليدوي لازم يتكتب، وغير اليدوي يتحسب من الفاتورة فلا يُقبل من الشاشة. */
+  private normalizeCosts<T extends CreateManifestDto | UpdateManifestDto>(dto: T): T {
+    if (dto.shiftMode === 'MANUAL' && !((dto.shiftCartons ?? 0) > 0)) throw new BadRequestException('اكتب عدد كراتين الشفتنة');
+    if (dto.shiftMode === 'MANUAL') return dto;
+    const { shiftCartons: _ignored, ...rest } = dto;
+    return (dto.shiftMode === 'NONE' ? { ...rest, shiftCartons: 0 } : rest) as T;
+  }
+
+  /** سداد من رصيد «العمالة» — يخرج من خزنة بالجنيه، وعليه على الحساب (مش مصروف تاني). */
   async payLoading(dto: LoadingPaymentDto, createdById?: number) {
     if (!(dto.amount > 0)) throw new BadRequestException('اكتب المبلغ');
     const tr = await this.prisma.treasuryAccount.findUnique({ where: { uid: dto.treasuryId }, select: { id: true, name: true, currency: true } });
@@ -169,7 +250,7 @@ export class ManifestsService {
       },
       select: { uid: true },
     });
-    return { id: tx.uid, summary: `سداد مصروفات التحميل ${dto.amount} ج من خزينة ${tr.name}` };
+    return { id: tx.uid, summary: `سداد عمالة ${dto.amount} ج من خزينة ${tr.name}` };
   }
 
   async removeLoadingPayment(txUid: string) {
@@ -177,16 +258,17 @@ export class ManifestsService {
     if (!t || t.type !== LOADING_PAY_TYPE) throw new NotFoundException('السداد غير موجود. ربما تم حذفه من قبل');
     if (t.groupId) throw new BadRequestException('هذه الحركة مرتبطة بحركات أخرى. احذفها من الخزنة');
     await this.prisma.transaction.delete({ where: { id: t.id } });
-    return { ok: true, summary: 'حذف سداد مصروفات التحميل' };
+    return { ok: true, summary: 'حذف سداد عمالة' };
   }
 
   /** حذف مصروف على عربية من صفحة «الشحن» — مصروف الشحن أو مصروف قديم على بند مربوط بعربية. */
   async removeShippingExpense(txUid: string) {
     const t = await this.prisma.transaction.findUnique({
       where: { uid: txUid },
-      select: { id: true, type: true, manifestId: true, groupId: true, category: { select: { vehicleLink: true } } },
+      select: { id: true, type: true, manifestId: true, groupId: true, manifestAuto: true, category: { select: { vehicleLink: true } } },
     });
     if (!t) throw new NotFoundException('الحركة غير موجودة. ربما تم حذفها من قبل');
+    if (t.manifestAuto) throw new BadRequestException('المبلغ مسجّل من كشف العربية. عدّله من الكشف');
     const allowed = t.manifestId != null && (t.type === SHIPPING_EXPENSE_TX_TYPE || (t.type.startsWith('مصروف') && !!t.category?.vehicleLink));
     if (!allowed) throw new BadRequestException('هذه الحركة ليست مصروفاً على عربية. احذفها من شاشتها');
     if (t.groupId) throw new BadRequestException('هذه الحركة مرتبطة بحركات أخرى. احذفها من الخزنة');
@@ -251,7 +333,8 @@ export class ManifestsService {
   }
   findForParty(partyUid: string) { return this.repo.findForParty(partyUid); }
 
-  async create(dto: CreateManifestDto) {
+  async create(dto: CreateManifestDto, createdById?: number) {
+    dto = this.normalizeCosts(dto);
     if (dto.invoiceId && dto.dealId) throw new BadRequestException('اربط الكشف بفاتورة أو بعملية بيع خارجي، وليس الاثنين');
     const finalNo = dto.no?.trim() || (await this.repo.nextNoForClient(dto.clientName));
     const manifest = await this.repo.create(dto, finalNo);
@@ -266,6 +349,7 @@ export class ManifestsService {
     }
     // كشف من غير رحلة: يدوّر على رحلة السائق بتاعته ويتربط بيها تلقائياً
     await autoPairManifest(this.prisma, manifest.id);
+    await syncManifestCosts(this.prisma, manifest.id, createdById);
     return manifest;
   }
 
@@ -273,7 +357,8 @@ export class ManifestsService {
     return { no: await this.repo.nextNoForClient(clientName) };
   }
 
-  async update(id: string, dto: UpdateManifestDto) {
+  async update(id: string, dto: UpdateManifestDto, createdById?: number) {
+    dto = this.normalizeCosts(dto);
     if (dto.invoiceId && dto.dealId) throw new BadRequestException('اربط الكشف بفاتورة أو بعملية بيع خارجي، وليس الاثنين');
     const touchesDoc = dto.invoiceId !== undefined || dto.dealId !== undefined;
     const cur = await this.prisma.manifest.findUnique({
@@ -306,6 +391,9 @@ export class ManifestsService {
     }
     // كشف من غير رحلة: يدوّر على رحلة السائق بتاعته ويتربط بيها تلقائياً
     await autoPairManifest(this.prisma, manifest.id);
+    await syncManifestCosts(this.prisma, manifest.id, createdById);
+    // الكشف ساب مستنده القديم: عربياته التانية تاخد نصيبه من الشفتنة.
+    if (docChanged && (prev.invoiceId != null || prev.dealId != null)) await syncDocCosts(this.prisma, prev, createdById);
     return manifest;
   }
   /**
@@ -326,5 +414,10 @@ export class ManifestsService {
     }
   }
 
-  remove(id: string) { return this.repo.remove(id); }
+  async remove(id: string) {
+    const doc = await this.prisma.manifest.findUnique({ where: { uid: id }, select: { invoiceId: true, dealId: true } });
+    const res = await this.repo.remove(id);
+    if (doc && (doc.invoiceId != null || doc.dealId != null)) await syncDocCosts(this.prisma, doc);
+    return res;
+  }
 }

@@ -122,6 +122,12 @@ export class ManifestsRepository {
       select: { partner: { select: { name: true } } },
     });
     if (posted) throw new BadRequestException(`العربية مرحّلة في تصفية ${posted.partner.name}. احذف الترحيل أولاً`);
-    return this.prisma.manifest.delete({ where: { uid: id } });
+    const m = await this.prisma.manifest.findUniqueOrThrow({ where: { uid: id }, select: { id: true } });
+    // تحميل وشفتنة العربية مبنيين من كشفها، فيتمسحوا معاه ويرجعوا لرصيد الكراتين والعمالة.
+    const [, deleted] = await this.prisma.$transaction([
+      this.prisma.transaction.deleteMany({ where: { manifestId: m.id, manifestAuto: { not: null } } }),
+      this.prisma.manifest.delete({ where: { id: m.id } }),
+    ]);
+    return deleted;
   }
 }

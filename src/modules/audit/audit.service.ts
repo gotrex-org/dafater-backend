@@ -2,6 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { AuditRepository } from './audit.repository';
+import { syncManifestCosts } from '../../common/manifest-costs';
 
 // الأقسام التي يُرجَع فيها التعديل المرفوض تلقائياً: حقول بسيطة بدون قيود مالية أو
 // أسطر تابعة. الحقول نفسها التي يلتقطها BEFORE_FETCH في الـ interceptor.
@@ -101,7 +102,10 @@ export class AuditService {
       transactions:         () => this.prisma.transaction.delete({ where: { uid } }),
       invoices:             () => this.prisma.invoice.delete({ where: { uid } }),
       deals:                () => this.prisma.deal.delete({ where: { uid } }),
-      manifests:            () => this.prisma.manifest.delete({ where: { uid } }),
+      manifests:            async () => {
+        await this.prisma.transaction.deleteMany({ where: { manifest: { uid }, manifestAuto: { not: null } } });
+        return this.prisma.manifest.delete({ where: { uid } });
+      },
       'driver-trips':       () => this.prisma.driverTrip.delete({ where: { uid } }),
       parties:              () => this.prisma.party.delete({ where: { uid } }),
       products:             () => this.prisma.product.delete({ where: { uid } }),
@@ -233,9 +237,9 @@ export class AuditService {
     return this.prisma.transaction.createMany({ data: rows.map((t) => this.txnData(t)) });
   }
 
-  private restoreManifest(snap: any) {
+  private async restoreManifest(snap: any) {
     const { items = [], id: _id, createdAt: _c, updatedAt: _u, invoice: _inv, driverTrips: _dt, ...m } = snap;
-    return this.prisma.manifest.create({
+    const restored = await this.prisma.manifest.create({
       data: {
         ...m,
         date: new Date(m.date),
@@ -250,6 +254,8 @@ export class AuditService {
         },
       },
     });
+    await syncManifestCosts(this.prisma, restored.id);
+    return restored;
   }
 
   private restoreDriverTrip(snap: any) {

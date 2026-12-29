@@ -6,6 +6,7 @@ import { InvoicesRepository } from './invoices.repository';
 import { BalancesService } from '../balances/balances.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { propagateDocParty } from '../../common/manifest-trip-sync';
+import { syncDocCosts, syncManifestCosts } from '../../common/manifest-costs';
 import { recomputePercentDiscounts } from '../../common/discount-recompute';
 
 /** نفس بيانات الفاتورة؟ — بنطبّع الفاضي والصفر والتاريخ عشان شكل الإرسال ما يفرقش. */
@@ -274,6 +275,8 @@ export class InvoicesService {
     if (prev && inv && inv.partyId !== prev.partyId) {
       await propagateDocParty(this.prisma, { invoiceId: prev.id }, prev.partyId, inv.partyId);
     }
+    // بند الشفتنة اتغيّر: كشف العربية ورصيد الكراتين والعمالة يتبعوه.
+    if (prev) await syncDocCosts(this.prisma, { invoiceId: prev.id }, createdById);
     return inv;
   }
 
@@ -360,7 +363,9 @@ export class InvoicesService {
     }
     const owner = await this.repo.partyIdOf(id);
     const products = await this.repo.productIdsOf(id);
+    const trucks = await this.prisma.manifest.findMany({ where: { invoiceId: inv.id }, select: { id: true } });
     const res = await this.repo.remove(id);
+    for (const t of trucks) await syncManifestCosts(this.prisma, t.id);
     await this.repo.syncLastPrices(products);
     if (owner) await recomputePercentDiscounts(this.prisma, [owner.partyId]);
     return res;

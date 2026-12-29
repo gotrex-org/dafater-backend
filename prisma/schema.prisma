@@ -35,7 +35,8 @@ enum PartyRole {
   CLEARANCE // مخلّص جمركي — حساب جاري زي المورد، بيصرف على الجمارك ويتحاسب
   CONTRACTOR // مقاول نقل داخلي — حساب جاري: ناولون نقلاته له، ودفعاته عليه (شوف ContractorTrip)
   PARTNER // اسم في التصفية — حسابه: رأس ماله ومستحقه له، وسحبه عليه (شوف Partner.party)
-  LOADING // حساب «مصروفات التحميل» (حساب واحد): تحميل العربيات على الحساب له، وسداده من الخزنة عليه
+  LOADING // حساب «العمالة» (حساب واحد): تحميل وشفتنة العربيات له، وسداده من الخزنة عليه
+  CARTONS // «رصيد الكراتين» (حساب واحد): المسجّل عليه، والمستخدم في شفتنة العربيات له
 }
 
 // نوع خروج البضاعة — هو اللي بيحدد السلسلة بتكمل ولا لأ:
@@ -473,6 +474,8 @@ model Transaction {
   manifestId Int?
   // «مصروف شحن» على عربية من صرف النقدية: LOADING تحميل · SHIFTING شفتنة · EVICTION تطريد · OTHER مصاريف
   shipKind   String?
+  // حركة مبنية من كشف العربية: LOADING · SHIFT_CARTONS · SHIFT_LABOR (common/manifest-costs.ts)
+  manifestAuto String?
 
   // ناولون داخلي محمّل على صنف من فاتورة شراء. المرجع (الفاتورة، الصنف) وليس سطر الفاتورة،
   // لأن تعديل الفاتورة يعيد بناء أسطرها. المبلغ يدخل تكلفة الصنف.
@@ -525,6 +528,7 @@ model Transaction {
   createdAt DateTime @default(now())
 
   @@unique([partnerTruckId, partnerTruckSaleId])
+  @@unique([manifestId, manifestAuto])
   @@index([partyId])
   @@index([treasuryId])
   @@index([date])
@@ -966,6 +970,14 @@ model Manifest {
   // والمصاريف اللي بعد كده بتروح للعربية اللي بعدها. مين قفل واتقفل امتى للسجل.
   closedAt DateTime?
   closedBy String?
+
+  // تحميل وشفتنة العربية — الأصل هنا، والحركات تتبني منه (common/manifest-costs.ts).
+  loadingAmount Float?
+  // null كشف قديم · AUTO يتبع بند الشفتنة في الفاتورة · MANUAL عدد مكتوب · NONE بدون شفتنة
+  shiftMode     String?
+  shiftCartons  Float   @default(0)
+  shiftPrice    Float? // تكلفة الكرتونة
+  shiftLabor    Float? // عمالة الكرتونة
 
   items        ManifestItem[]
   driverTrips  DriverTrip[]

@@ -10,6 +10,7 @@ import { txnOwner } from '../../common/txn-owner';
 import { backdateNote } from '../../common/local-day';
 import { SHIP_KIND_LABEL, SHIPPING_EXPENSE_TX_TYPE } from '../../common/vehicle-profit';
 import { LOADING_PAY_TYPE, loadingAccount } from '../../common/loading-account';
+import { CARTONS_TOPUP_TYPE, cartonsAccount, isCartonName } from '../../common/cartons-account';
 
 @Injectable()
 export class TransactionsService {
@@ -206,10 +207,10 @@ export class TransactionsService {
         }
 
         if (target === 'loading') {
-          // سداد من رصيد «مصروفات التحميل» (صرف) أو استرداد منه (توريد) — حساب واحد، والتحميل نفسه
+          // سداد من رصيد «العمالة» (صرف) أو استرداد منه (توريد) — حساب واحد، والتحميل نفسه
           // اتحسب مصروفاً على العربية وقت ترحيله، فالسداد مش مصروف تاني.
           const tr = await this.prisma.treasuryAccount.findUnique({ where: { uid: dto.treasuryId }, select: { currency: true } });
-          if (tr?.currency !== 'EGP') throw new BadRequestException('مصروفات التحميل بالجنيه. اختر خزنة بالجنيه');
+          if (tr?.currency !== 'EGP') throw new BadRequestException('العمالة بالجنيه. اختر خزنة بالجنيه');
           const acc = await loadingAccount(this.prisma);
           const tx = await this.repo.create({
             ...eb, date, type: LOADING_PAY_TYPE,
@@ -218,7 +219,27 @@ export class TransactionsService {
             ...treasuryLeg, ...partyLeg, note: dto.note,
           });
           this.logTxn(user, 'CREATE', tx.uid,
-            `${isOut ? 'سداد' : 'استرداد'} مصروفات التحميل ${amt} ج ${isOut ? 'من' : 'إلى'} خزينة ${tx.treasury?.name ?? ''}`);
+            `${isOut ? 'سداد' : 'استرداد'} عمالة ${amt} ج ${isOut ? 'من' : 'إلى'} خزينة ${tx.treasury?.name ?? ''}`);
+          return tx;
+        }
+
+        // «رصيد الكراتين»، أو مصروف على بند شفتنة/كراتين: يزيد الرصيد (والتوريد ينقصه)، ومش مصروف —
+        // التكلفة تتحسب لما الكراتين تطلع مع عربية من كشفها.
+        const cartonCategory = (target === 'warehouse' || target === 'external') && dto.categoryId
+          ? isCartonName((await this.prisma.expenseCategory.findUnique({ where: { uid: dto.categoryId }, select: { name: true } }))?.name)
+          : false;
+        if (target === 'cartons' || cartonCategory) {
+          const tr = await this.prisma.treasuryAccount.findUnique({ where: { uid: dto.treasuryId }, select: { currency: true } });
+          if (tr?.currency !== 'EGP') throw new BadRequestException('رصيد الكراتين بالجنيه. اختر خزنة بالجنيه');
+          const acc = await cartonsAccount(this.prisma);
+          const tx = await this.repo.create({
+            ...eb, date, type: CARTONS_TOPUP_TYPE,
+            party: { connect: { id: acc.id } },
+            treasury: { connect: { uid: dto.treasuryId } },
+            ...treasuryLeg, ...partyLeg, note: dto.note,
+          });
+          this.logTxn(user, 'CREATE', tx.uid,
+            `${isOut ? 'تسجيل' : 'استرداد'} رصيد كراتين ${amt} ج ${isOut ? 'من' : 'إلى'} خزينة ${tx.treasury?.name ?? ''}`);
           return tx;
         }
 
@@ -226,6 +247,7 @@ export class TransactionsService {
           // مصروف شحن على عربية (تحميل/شفتنة/تطريد/مصاريف) — يدخل تكاليف العربية وربح الشحن.
           this.requirePart(dto.manifestId, 'العربية');
           if (!dto.shipKind) throw new BadRequestException('اختر نوع مصروف الشحن');
+          if (dto.shipKind === 'SHIFTING') throw new BadRequestException('الشفتنة تُسجَّل من كشف العربية وتُخصم من رصيد الكراتين');
           const tx = await this.repo.create({
             ...eb, date, type: SHIPPING_EXPENSE_TX_TYPE, shipKind: dto.shipKind,
             manifest: { connect: { uid: dto.manifestId } },

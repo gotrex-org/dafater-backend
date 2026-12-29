@@ -1,4 +1,5 @@
 import { PrismaService } from '../prisma/prisma.service';
+import { syncDocCosts, syncManifestCosts } from './manifest-costs';
 
 type Doc = { invoiceId: number | null; dealId: number | null };
 
@@ -197,10 +198,18 @@ export async function syncTripDocToManifest(prisma: PrismaService, tripId: numbe
   );
   const mEmpty = m.invoiceId == null && m.dealId == null;
   if (t.invoiceId == null && t.dealId == null) {
-    if (onPrev) await prisma.manifest.update({ where: { id: t.manifestId }, data: { invoiceId: null, dealId: null } });
+    if (onPrev) {
+      await prisma.manifest.update({ where: { id: t.manifestId }, data: { invoiceId: null, dealId: null } });
+      await syncManifestCosts(prisma, t.manifestId);
+      await syncDocCosts(prisma, m);
+    }
     return;
   }
-  if (mEmpty || onPrev) await prisma.manifest.update({ where: { id: t.manifestId }, data: { invoiceId: t.invoiceId, dealId: t.dealId } });
+  if (mEmpty || onPrev) {
+    await prisma.manifest.update({ where: { id: t.manifestId }, data: { invoiceId: t.invoiceId, dealId: t.dealId } });
+    await syncManifestCosts(prisma, t.manifestId);
+    if (!mEmpty) await syncDocCosts(prisma, m);
+  }
 }
 
 type Snapshot = Doc & { clientName: string };

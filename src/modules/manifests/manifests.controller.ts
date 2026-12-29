@@ -3,7 +3,7 @@ import { Request } from 'express';
 import { Permissions } from '../../common/decorators/permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { CreateManifestDto, LoadingDto, LoadingPaymentDto, ShippingExpenseDto, UpdateManifestDto } from './dto/manifests.dto';
+import { CartonsTopupDto, CreateManifestDto, LoadingPaymentDto, ShippingExpenseDto, UpdateManifestDto } from './dto/manifests.dto';
 import { ManifestsService } from './manifests.service';
 
 @Controller('manifests')
@@ -49,7 +49,32 @@ export class ManifestsController {
     return this.service.removeShippingExpense(txId);
   }
 
-  // تاب «مصروفات التحميل» في صفحة الشحن: حركات الحساب ورصيده.
+  // الشفتنة المتوقعة للعربية من فاتورتها، وآخر سعر كرتونة وعمالة.
+  @Get('shift-preview')
+  shiftPreview(@Query() q: { invoiceId?: string; dealId?: string; manifestId?: string; load?: string }) {
+    return this.service.shiftPreview(q);
+  }
+
+  // تاب «الكراتين» في صفحة الشحن: الرصيد والمسجّل والمستخدم.
+  @Get('cartons')
+  @Permissions('shipping')
+  cartonsStatement(@Query('from') from?: string, @Query('to') to?: string) {
+    return this.service.cartonsStatement(from, to);
+  }
+
+  @Post('cartons/topup')
+  @Permissions('shipping')
+  topupCartons(@Body() dto: CartonsTopupDto, @CurrentUser() user: any) {
+    return this.service.topupCartons(dto, user?.intId);
+  }
+
+  @Delete('cartons/topup/:txId')
+  @Permissions('shipping')
+  removeCartonsTopup(@Param('txId') txId: string) {
+    return this.service.removeCartonsTopup(txId);
+  }
+
+  // تاب «العمالة» في صفحة الشحن: حركات الحساب ورصيده.
   @Get('loading')
   @Permissions('shipping')
   loadingStatement(@Query('from') from?: string, @Query('to') to?: string) {
@@ -66,13 +91,6 @@ export class ManifestsController {
   @Permissions('shipping')
   removeLoadingPayment(@Param('txId') txId: string) {
     return this.service.removeLoadingPayment(txId);
-  }
-
-  // رسالة «إضافة تحميل» بعد حفظ كشف العربية: المبلغ يترحّل على حساب «مصروفات التحميل».
-  @Post(':id/loading')
-  @Permissions('manifests.create', 'shipping')
-  addLoading(@Param('id') id: string, @Body() dto: LoadingDto, @CurrentUser() user: any) {
-    return this.service.addLoading(id, dto, user?.intId);
   }
 
   // قسم «تكاليف الشحن» في كشف العربية — الإيراد والتكاليف والربح.
@@ -94,14 +112,14 @@ export class ManifestsController {
   }
 
   @Post()
-  create(@Body() dto: CreateManifestDto) {
-    return this.service.create(dto);
+  create(@Body() dto: CreateManifestDto, @CurrentUser() user: any) {
+    return this.service.create(dto, user?.intId);
   }
 
   @Patch(':id')
   @Permissions('manifests.create')
-  update(@Param('id') id: string, @Body() dto: UpdateManifestDto) {
-    return this.service.update(id, dto);
+  update(@Param('id') id: string, @Body() dto: UpdateManifestDto, @CurrentUser() user: any) {
+    return this.service.update(id, dto, user?.intId);
   }
 
   @Delete(':id')

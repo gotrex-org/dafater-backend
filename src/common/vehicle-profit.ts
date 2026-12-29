@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { INVOICE_CONTRACTOR_FREIGHT_TYPE } from './activity';
+import { isCartonName } from './cartons-account';
 
 /** نوع حركة الناولون الداخلي على سطر الفاتورة (يُدفع نقداً من خزنة). */
 export const FREIGHT_TX_TYPE = 'ناولون';
@@ -14,6 +15,15 @@ export type ShipKind = (typeof SHIP_KINDS)[number];
 export const SHIP_KIND_LABEL: Record<ShipKind, string> = {
   LOADING: 'تحميل', SHIFTING: 'شفتنة', EVICTION: 'تطريد', OTHER: 'مصاريف',
 };
+
+/**
+ * بند «شفتنة» على العميل (فاتورة بيع أو بيع خارجي). قرار المالك 2026-12-29: لو العربية عليها شفتنة في
+ * كشفها (shiftCartons) فالبند إيراد لها قدام تكلفة الكراتين والعمالة. غير كده (الحركات القديمة، كراتينها
+ * اتدفعت مصاريف مخزن) بينزل من مصاريف المخزن في تقرير الشحن زي قرار 2026-12-26.
+ * بند شفتنة على فاتورة شراء تكلفة زي ما هو.
+ */
+export const isCartonRecovery = (name: string | null | undefined, kind?: string | null) =>
+  kind !== 'PURCHASE' && isCartonName(name);
 /** نوع مصروف العربية: من shipKind، وللمصروفات القديمة (مصروف مخزن على بند مربوط بعربية) من اسم البند. */
 export function shipKindOf(t: { shipKind?: string | null; category?: { name: string } | null }): ShipKind {
   if (t.shipKind && (SHIP_KINDS as readonly string[]).includes(t.shipKind)) return t.shipKind as ShipKind;
@@ -48,11 +58,12 @@ export async function computeVehicleProfits(prisma: PrismaService, where: Prisma
     orderBy: [{ date: 'desc' }, { id: 'desc' }],
     select: {
       id: true, uid: true, no: true, date: true, clientName: true,
-      vehicleNo: true, trailerNo: true, vehicleLabel: true, driverName: true, vehicleSource: true,
+      vehicleNo: true, trailerNo: true, vehicleLabel: true, driverName: true, vehicleSource: true, shiftCartons: true,
       invoice: {
         select: {
           id: true, uid: true, no: true, kind: true, currency: true,
           _count: { select: { manifests: true } },
+          manifests: { select: { shiftCartons: true } },
           transactions: {
             where: { type: { in: [FREIGHT_TX_TYPE, INVOICE_CONTRACTOR_FREIGHT_TYPE] } },
             select: { uid: true, type: true, date: true, cashOut: true, cashIn: true, credit: true, note: true, party: { select: { name: true } }, treasury: { select: { name: true } } },
@@ -68,6 +79,7 @@ export async function computeVehicleProfits(prisma: PrismaService, where: Prisma
         select: {
           uid: true, no: true,
           _count: { select: { manifests: true } },
+          manifests: { select: { shiftCartons: true } },
           transactions: {
             where: { type: DEAL_FREIGHT_TX_TYPE },
             select: { uid: true, date: true, cashOut: true, cashIn: true, note: true, treasury: { select: { name: true } } },
@@ -96,7 +108,7 @@ export async function computeVehicleProfits(prisma: PrismaService, where: Prisma
       driverTrips: { select: { uid: true, driverName: true, agreedFreight: true, departureDate: true, arrivalDate: true } },
       transactions: {
         select: {
-          uid: true, date: true, type: true, note: true, shipKind: true,
+          uid: true, date: true, type: true, note: true, shipKind: true, manifestAuto: true,
           debit: true, credit: true, cashIn: true, cashOut: true, expAmt: true,
           category: { select: { name: true, vehicleLink: true } },
           party: { select: { uid: true, name: true } },
@@ -114,12 +126,14 @@ export async function computeVehicleProfits(prisma: PrismaService, where: Prisma
     // بند على فاتورة شراء = تكلفة مش إيراد — بيتخصم من الإيراد.
     const sign = (kind?: string) => (kind === 'PURCHASE' ? -1 : 1);
     for (const c of m.charges) {
+      if (isCartonRecovery(c.chargeType.name, c.invoice?.kind) && !(m.shiftCartons > 0)) continue;
       revenue.push({
         id: c.uid, name: c.chargeType.name, qty: c.qty, price: c.price,
         total: sign(c.invoice?.kind) * c.qty * c.price, note: c.note, invoiceNo: c.invoice?.no ?? null,
       });
     }
     for (const c of m.dealCharges) {
+      if (isCartonRecovery(c.chargeType.name) && !(m.shiftCartons > 0)) continue;
       revenue.push({
         id: c.uid, name: c.chargeType.name, qty: c.qty, price: c.price,
         total: c.qty * c.price, note: c.note, invoiceNo: c.deal?.no ?? null,
@@ -127,7 +141,22 @@ export async function computeVehicleProfits(prisma: PrismaService, where: Prisma
     }
     const soleVehicle = !!m.invoice && m.invoice._count.manifests === 1;
     const unassigned: Line[] = [];
+    // بند الشفتنة غير المربوط يتقسم على عربيات المستند بعدد كراتين كل عربية، والباقي من غير عربية غير مربوط.
+    const shiftingLine = (c: { uid: string; qty: number; price: number; note: string | null; chargeType: { name: string } }, siblings: { shiftCartons: number }[], docNo: string | null) => {
+      if (!(m.shiftCartons > 0)) return;
+      const cartons = siblings.reduce((s, x) => s + (x.shiftCartons || 0), 0);
+      const base = Math.max(cartons, c.qty > 1 ? c.qty : 0);
+      const part = Math.min(1, m.shiftCartons / base);
+      const rest = Math.max(0, 1 - cartons / base);
+      const line = (ratio: number): Line => ({
+        id: c.uid, name: c.chargeType.name, note: c.note, invoiceNo: docNo, total: c.qty * c.price * ratio,
+        ...(c.qty > 1 ? { qty: c.qty * ratio, price: c.price } : { qty: 1, price: c.qty * c.price * ratio }),
+      });
+      revenue.push(line(part));
+      if (rest > 1e-6) unassigned.push(line(rest));
+    };
     for (const c of m.invoice?.charges ?? []) {
+      if (isCartonRecovery(c.chargeType.name, m.invoice?.kind)) { shiftingLine(c, m.invoice!.manifests, m.invoice!.no); continue; }
       const line = {
         id: c.uid, name: c.chargeType.name, qty: c.qty, price: c.price,
         total: sign(m.invoice?.kind) * c.qty * c.price, note: c.note, invoiceNo: m.invoice?.no ?? null,
@@ -137,6 +166,7 @@ export async function computeVehicleProfits(prisma: PrismaService, where: Prisma
     // بنود عملية البيع الخارجي غير المربوطة — نفس قاعدة الفاتورة.
     const soleDealVehicle = !!m.deal && m.deal._count.manifests === 1;
     for (const c of m.deal?.charges ?? []) {
+      if (isCartonRecovery(c.chargeType.name)) { shiftingLine(c, m.deal!.manifests, m.deal!.no); continue; }
       const line = {
         id: c.uid, name: c.chargeType.name, qty: c.qty, price: c.price,
         total: c.qty * c.price, note: c.note, invoiceNo: m.deal?.no ?? null,
@@ -162,7 +192,9 @@ export async function computeVehicleProfits(prisma: PrismaService, where: Prisma
       category: isShip(t) ? SHIP_KIND_LABEL[shipKindOf(t)] : t.category?.name ?? null,
       kind: shipKindOf(t),
       amount: amountOf(t),
-      // تحميل على حساب «مصروفات التحميل» بدون خزنة — مكان الخزنة اسم الحساب.
+      // من كشف العربية: يتعدّل من الكشف فقط.
+      auto: !!t.manifestAuto,
+      // تحميل أو شفتنة على حساب بدون خزنة — مكان الخزنة اسم الحساب.
       note: t.note, treasury: t.treasury?.name ?? (isShip(t) && t.party ? `على حساب ${t.party.name}` : null),
     });
     // مصروف الشحن من صرف النقدية، أو مصروف قديم على بند مربوط بعربية (تحميل/شفتنة).
