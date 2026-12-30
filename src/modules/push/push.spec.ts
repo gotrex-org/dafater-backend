@@ -5,6 +5,7 @@ import { readyGroups } from './event-groups';
 import { RequestTracker } from './request-tracker';
 import { PUSH_HOSTS } from './dto/push.dto';
 import { resolveWatchers } from './resolve-watchers';
+import { WATCHERS } from './watchers.config';
 
 const row = (o: Partial<CashRow> = {}): CashRow => ({
   type: 'تحصيل', date: '2026-12-27', partyId: 1, categoryId: null, createdById: 9,
@@ -98,4 +99,12 @@ test('التقفيل لمن حُدد له فقط، والإشعارات وحده
   const r = resolveWatchers([{ user: 'مازن عامر', treasuries: ['عبده باشا'], closing: true }, { user: 'يوسف', treasuries: ['عبده باشا'] }], users, t);
   assert.deepEqual([...r.closers], [[1, ['a']]]);
   assert.equal(r.watch.size, 2);
+});
+
+test('مازن عامر: إشعارات وتقفيل عبده باشا والرئيسية فقط', () => {
+  const t = [{ uid: 'a', name: 'خزنه مكتب عبده باشا' }, { uid: 'b', name: 'الخزينة الرئيسية' }, { uid: 'c', name: 'محمود' }];
+  const r = resolveWatchers(WATCHERS, [{ id: 1, name: 'مازن عامر' }, { id: 2, name: 'يوسف' }], t);
+  assert.deepEqual([...r.watch], [[1, ['a', 'b']]]);
+  assert.deepEqual([...r.closers], [[1, ['a', 'b']]]);
+  assert.equal(r.problems.length, 0);
 });

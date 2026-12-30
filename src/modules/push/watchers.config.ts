@@ -6,5 +6,5 @@
 export interface Watcher { user: string; treasuries: string[]; closing?: boolean }
 
 export const WATCHERS: Watcher[] = [
-  { user: 'مازن عامر', treasuries: ['عبده باشا'], closing: true },
+  { user: 'مازن عامر', treasuries: ['عبده باشا', 'الرئيسية'], closing: true },
 ];
