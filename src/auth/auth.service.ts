@@ -18,6 +18,11 @@ export class AuthService {
     return { ok: true };
   }
 
+  async staffNames(): Promise<string[]> {
+    const list = await this.prisma.user.findMany({ where: { role: 'STAFF' }, orderBy: { id: 'asc' }, select: { name: true } });
+    return list.map((u) => u.name);
+  }
+
   async listLoginUsers() {
     const users = await this.prisma.user.findMany({
       select: { uid: true, name: true, admin: true },

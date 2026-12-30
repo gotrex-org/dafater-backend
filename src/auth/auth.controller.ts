@@ -30,6 +30,13 @@ export class AuthController {
     return rest;
   }
 
+  // ترتيب الموظفين: منه لون كل مستخدم في سجل النشاط والخزنة (frontend/src/lib/userColor.ts)
+  @Get('staff')
+  staff(@CurrentUser() user: any) {
+    const sees = user?.admin || ['audit', 'treasury'].some((v) => user?.views?.includes(v));
+    return sees && user.role === 'STAFF' ? this.auth.staffNames() : [];
+  }
+
   // الخروج: قفل الجلسة على السيرفر
   @Post('logout')
   logout(@CurrentUser() user: any) {
