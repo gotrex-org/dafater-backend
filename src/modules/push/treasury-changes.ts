@@ -35,38 +35,35 @@ const other = (r: CashRow, treasuryId: number) =>
   (r.treasuryId === treasuryId ? r.treasuryId2 : r.treasuryId) ?? null;
 
 /**
- * تعديل الفاتورة يحذف حركاتها ويسجلها من جديد. المتطابق يُلغى، والباقي يُقرن بالأقرب
- * (النوع والطرف، ثم النوع، ثم الطرف) فيصير تعديلاً واحداً.
+ * تعديل الفاتورة يحذف حركاتها ويسجلها من جديد. المتطابق (same) يُلغى، والباقي يُقرن بأول
+ * قاعدة تنطبق من rules فيصير تعديلاً واحداً. on = هل السطر يخص الخزنة أو الحساب.
  */
-export function netChanges(events: RawEvent[], treasuryId: number): Change[] {
-  const removed: CashRow[] = [];
-  const added: CashRow[] = [];
-  const same = (a: CashRow, b: CashRow) =>
-    cashOn(a, treasuryId) === cashOn(b, treasuryId) && a.type === b.type && a.date === b.date &&
-    a.partyId === b.partyId && a.categoryId === b.categoryId && other(a, treasuryId) === other(b, treasuryId);
-  const take = (list: CashRow[], match: (r: CashRow) => boolean) => {
+export function pairChanges<R>(
+  events: { before: R | null; after: R | null }[],
+  on: (r: R) => boolean,
+  same: (a: R, b: R) => boolean,
+  rules: ((a: R, b: R) => boolean)[],
+): { before?: R; after?: R }[] {
+  const removed: R[] = [];
+  const added: R[] = [];
+  const take = (list: R[], match: (r: R) => boolean) => {
     const i = list.findIndex(match);
     return i < 0 ? undefined : list.splice(i, 1)[0];
   };
 
   for (const e of events) {
     // حركة أُضيفت ثم عُدّلت أو حُذفت في نفس العملية: الوسيط لا يظهر
-    if (e.before && cashOn(e.before, treasuryId)) {
+    if (e.before && on(e.before)) {
       const b = e.before;
       if (!take(added, (r) => same(r, b))) removed.push(b);
     }
-    if (e.after && cashOn(e.after, treasuryId)) {
+    if (e.after && on(e.after)) {
       const a = e.after;
       if (!take(removed, (r) => same(r, a))) added.push(a);
     }
   }
 
-  const out: Change[] = [];
-  const rules: ((a: CashRow, b: CashRow) => boolean)[] = [
-    (a, b) => a.type === b.type && a.partyId === b.partyId,
-    (a, b) => a.type === b.type,
-    (a, b) => a.partyId !== null && a.partyId === b.partyId,
-  ];
+  const out: { before?: R; after?: R }[] = [];
   for (const rule of rules) {
     for (const b of [...removed]) {
       const a = take(added, (r) => rule(r, b));
@@ -76,8 +73,23 @@ export function netChanges(events: RawEvent[], treasuryId: number): Change[] {
   return [...out, ...added.map((after) => ({ after })), ...removed.map((before) => ({ before }))];
 }
 
+/** صافي تغييرات خزنة. القرن بالنوع والطرف، ثم النوع، ثم الطرف. */
+export function netChanges(events: RawEvent[], treasuryId: number): Change[] {
+  return pairChanges<CashRow>(
+    events,
+    (r) => cashOn(r, treasuryId) !== 0,
+    (a, b) => cashOn(a, treasuryId) === cashOn(b, treasuryId) && a.type === b.type && a.date === b.date &&
+      a.partyId === b.partyId && a.categoryId === b.categoryId && other(a, treasuryId) === other(b, treasuryId),
+    [
+      (a, b) => a.type === b.type && a.partyId === b.partyId,
+      (a, b) => a.type === b.type,
+      (a, b) => a.partyId !== null && a.partyId === b.partyId,
+    ],
+  );
+}
+
 // أنواع محفوظة بالإنجليزية في Transaction.type
-const TYPE_LABEL: Record<string, string> = {
+export const TYPE_LABEL: Record<string, string> = {
   commission: 'عمولة', driverFreight: 'ناولون سائق', driverTea: 'شاي سائق', driverWeightDiff: 'فرق وزن',
   truckWeightDiff: 'فرق وزن', truckDelay: 'عطلة عربية', loanReturn: 'رد سلفة', loanDebt: 'سلفة',
 };

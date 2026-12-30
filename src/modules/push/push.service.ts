@@ -49,6 +49,13 @@ export class PushService {
     return { ok: true };
   }
 
+  /** يُحفظ للجرس حتى لو لم يفعّل أي جهاز. رقمه في الرابط ليُعلَّم مقروءاً عند فتحه من الموبايل. */
+  async deliver(user: { id: number; pushSubscriptions: Target[] }, message: { title: string; body: string }, url: string) {
+    const saved = await this.prisma.notification.create({ data: { userId: user.id, ...message, url }, select: { uid: true } });
+    const link = `${url}${url.includes('?') ? '&' : '?'}n=${saved.uid}`;
+    await Promise.all(user.pushSubscriptions.map((s) => this.send(s, { ...message, url: link })));
+  }
+
   async send(sub: Target, message: PushMessage): Promise<boolean> {
     const { publicKey, privateKey } = await this.vapid();
     for (let attempt = 1; ; attempt++) {

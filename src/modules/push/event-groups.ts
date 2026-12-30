@@ -1,7 +1,7 @@
 import type { TrackedRequest } from './request-tracker';
 
 export interface GroupableEvent { txid: string; at: Date }
-export interface EventGroup<T> { events: T[]; actor?: string }
+export interface EventGroup<T> { events: T[]; actor?: string; actorId?: number }
 
 const SETTLE_MS = 2_000; // مهلة ليظهر كل ما كُتب في نفس العملية
 const MAX_WAIT_MS = 60_000; // طلب معلّق لا يحبس الإشعارات
@@ -21,7 +21,8 @@ export function readyGroups<T extends GroupableEvent>(
     const key = reqs.length === 1 ? `r${reqs[0].id}` : `t${e.txid}`;
     const busy = now - at < SETTLE_MS || reqs.some((r) => r.end === null);
     if (busy && now - at < MAX_WAIT_MS) waiting.add(key);
-    const g = groups.get(key) ?? { events: [], actor: reqs.length === 1 ? reqs[0].userName : undefined };
+    const req = reqs.length === 1 ? reqs[0] : undefined;
+    const g = groups.get(key) ?? { events: [], actor: req?.userName, actorId: req?.userId };
     g.events.push(e);
     groups.set(key, g);
   }

@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { PrismaService } from '../../prisma/prisma.service';
 import { readyGroups } from './event-groups';
 import { creatorOf, lookupNames } from './lookup-names';
+import { PartyNotifier } from './party-notifier';
 import { PushService } from './push.service';
 import { RequestTracker } from './request-tracker';
 import { CashRow, composeMessage, netChanges } from './treasury-changes';
@@ -19,7 +20,7 @@ export class PushDispatcher implements OnModuleInit, OnModuleDestroy {
   private running = false;
   private purgedAt = 0;
 
-  constructor(private prisma: PrismaService, private push: PushService, private tracker: RequestTracker) {}
+  constructor(private prisma: PrismaService, private push: PushService, private tracker: RequestTracker, private parties: PartyNotifier) {}
 
   onModuleInit() {
     this.timer = setInterval(() => void this.tick(), TICK_MS);
@@ -33,10 +34,13 @@ export class PushDispatcher implements OnModuleInit, OnModuleDestroy {
     if (this.running) return;
     this.running = true;
     try {
-      await this.dispatch();
+      // فشل نوع لا يوقف الآخر
+      const done = await Promise.allSettled([this.dispatch(), this.parties.dispatch()]);
+      for (const r of done) if (r.status === 'rejected') this.log.error(`dispatch failed: ${r.reason?.message}`);
       if (Date.now() - this.purgedAt > PURGE_EVERY_MS) {
         this.purgedAt = Date.now();
         await this.purge();
+        await this.parties.purge(new Date(Date.now() - KEEP_DAYS * 86_400_000));
       }
     } catch (e: any) {
       this.log.error(`dispatch failed: ${e?.message}`);
@@ -87,12 +91,8 @@ export class PushDispatcher implements OnModuleInit, OnModuleDestroy {
         const actor = g.actor ?? creatorOf(changes, names);
         const message = composeMessage(changes, t, names, actor);
         if (!message) continue;
-        await Promise.all(users.filter((u) => u.notifyTreasuryIds.includes(t.uid)).map(async (u) => {
-          const url = `/treasury?t=${t.uid}`;
-          // يُحفظ للجرس حتى لو لم يفعّل أي جهاز. رقمه في الرابط ليُعلَّم مقروءاً عند فتحه من الموبايل.
-          const saved = await this.prisma.notification.create({ data: { userId: u.id, ...message, url }, select: { uid: true } });
-          await Promise.all(u.pushSubscriptions.map((s) => this.push.send(s, { ...message, url: `${url}&n=${saved.uid}` })));
-        }));
+        await Promise.all(users.filter((u) => u.notifyTreasuryIds.includes(t.uid))
+          .map((u) => this.push.deliver(u, message, `/treasury?t=${t.uid}`)));
       }
     }
   }

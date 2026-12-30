@@ -2,7 +2,7 @@ import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nes
 import { Observable } from 'rxjs';
 import { finalize } from 'rxjs/operators';
 
-export interface TrackedRequest { id: number; userName?: string; start: number; end: number | null }
+export interface TrackedRequest { id: number; userName?: string; userId?: number; start: number; end: number | null }
 
 // طلبات لا تكتب حركات مالية
 const SKIP = new Set(['auth', 'push', 'notifications', 'treasury-closings', 'assistant']);
@@ -14,9 +14,9 @@ export class RequestTracker {
   private items: TrackedRequest[] = [];
   private seq = 0;
 
-  begin(userName?: string, now = Date.now()): TrackedRequest {
+  begin(userName?: string, now = Date.now(), userId?: number): TrackedRequest {
     this.items = this.items.filter((r) => r.end === null || now - r.end < KEEP_MS);
-    const r: TrackedRequest = { id: ++this.seq, userName, start: now, end: null };
+    const r: TrackedRequest = { id: ++this.seq, userName, userId, start: now, end: null };
     this.items.push(r);
     return r;
   }
@@ -39,7 +39,7 @@ export class RequestTrackerInterceptor implements NestInterceptor {
     const req = ctx.switchToHttp().getRequest();
     const section = String(req.path ?? '').split('/').filter((s: string) => s && s !== 'api')[0];
     if (req.method === 'GET' || SKIP.has(section)) return next.handle();
-    const r = this.tracker.begin(req.user?.name);
+    const r = this.tracker.begin(req.user?.name, Date.now(), req.user?.intId);
     return next.handle().pipe(finalize(() => this.tracker.finish(r)));
   }
 }

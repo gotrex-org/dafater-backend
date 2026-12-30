@@ -1729,6 +1729,18 @@ model PushKey {
 }
 
 // تغيير في حركة خزنة عليها متابع. يكتبه trigger ‏treasury_event_log وليس الكود.
+// حركة على حساب طرف، يكتبها trigger على Transaction — modules/push/party-notifier.ts
+model PartyEvent {
+  id          Int       @id @default(autoincrement())
+  txid        String
+  before      Json?
+  after       Json?
+  at          DateTime
+  processedAt DateTime?
+
+  @@index([processedAt])
+}
+
 model TreasuryEvent {
   id          Int       @id @default(autoincrement())
   txid        String
