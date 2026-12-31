@@ -8,11 +8,12 @@
     "start": "nest start",
     "start:dev": "nest start --watch",
     "start:prod": "node dist/main.js",
+    "whatsapp:setup": "node dist/modules/whatsapp/whatsapp.setup.js",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
     "prisma:studio": "prisma studio",
-    "test": "node -r ts-node/register --test src/modules/push/push.spec.ts src/modules/push/party-changes.spec.ts src/modules/treasury-closings/closing-changes.spec.ts src/modules/daily-tasks/late-clients.spec.ts",
+    "test": "node -r ts-node/register --test src/modules/push/push.spec.ts src/modules/push/party-changes.spec.ts src/modules/treasury-closings/closing-changes.spec.ts src/modules/daily-tasks/late-clients.spec.ts src/modules/whatsapp/whatsapp.spec.ts",
     "seed": "ts-node prisma/seed.ts",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix"
   },

@@ -7,6 +7,14 @@ import { UsersRepository } from './users.repository';
 // أونلاين لو ظهر خلال آخر دقيقتين (النبضة بتيجي كل دقيقة).
 const ONLINE_MS = 125_000;
 
+// صلاحيات يمنحها المالك فقط، ولا يأخذها المدير تلقائياً (وارد واتساب)
+const OWNER_GRANTED = ['whatsapp'];
+
+function grantViews(views: string[], before: string[], byOwner?: boolean) {
+  if (byOwner) return views;
+  return [...views.filter((v) => !OWNER_GRANTED.includes(v)), ...OWNER_GRANTED.filter((v) => before.includes(v))];
+}
+
 function fmt(u: any) {
   const lastSeenAt = u.lastSeenAt ?? null;
   const online = !!lastSeenAt && Date.now() - new Date(lastSeenAt).getTime() < ONLINE_MS;
@@ -36,9 +44,9 @@ export class UsersService {
     return { ...result, data: result.data.map((u: any) => ({ ...fmt(u), pinHash: undefined })) };
   }
 
-  async create(dto: CreateUserDto) {
+  async create(dto: CreateUserDto, currentUser?: { isPrimary?: boolean }) {
     const { pin, partyId, username, ledgerPartyIds, treasuryIds, ...rest } = dto;
-    const data: any = { ...rest, views: dto.views ?? [], ledgerPartyIds: ledgerPartyIds ?? [], treasuryIds: treasuryIds ?? [], pinHash: await bcrypt.hash(pin, 10), ...(username ? { username } : {}) };
+    const data: any = { ...rest, views: grantViews(dto.views ?? [], [], currentUser?.isPrimary), ledgerPartyIds: ledgerPartyIds ?? [], treasuryIds: treasuryIds ?? [], pinHash: await bcrypt.hash(pin, 10), ...(username ? { username } : {}) };
     if (partyId) {
       const party = await this.repo.findPartyByUid(partyId);
       data.partyId = party.id;
@@ -48,11 +56,12 @@ export class UsersService {
   }
 
   async update(id: string, dto: UpdateUserDto, currentUser?: { id?: string; isPrimary?: boolean }) {
-    await this.assertCanTouchPrimary(id, currentUser);
+    const target = await this.assertCanTouchPrimary(id, currentUser);
     // `isPrimary` is not editable through the API — the owner flag is set once by the
     // migration and never toggled from the UI.
     const { pin, partyId, username, ledgerPartyIds, treasuryIds, isPrimary: _ignore, ...rest } = dto as any;
     const data: any = { ...rest };
+    if (rest.views !== undefined) data.views = grantViews(rest.views, target?.views ?? [], currentUser?.isPrimary);
     if (ledgerPartyIds !== undefined) data.ledgerPartyIds = ledgerPartyIds;
     if (treasuryIds !== undefined) data.treasuryIds = treasuryIds;
     if (username !== undefined) data.username = username || null;
@@ -87,5 +96,6 @@ export class UsersService {
     if (target?.isPrimary && !currentUser?.isPrimary) {
       throw new ForbiddenException('لا يمكن تعديل المستخدم الأساسي');
     }
+    return target;
   }
 }

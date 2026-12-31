@@ -156,6 +156,7 @@ model User {
   pushSubscriptions     PushSubscription[]
   notifications         Notification[]
   treasuryClosings      TreasuryClosing[]
+  whatsappReviews       WhatsAppMessage[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -253,6 +254,7 @@ model Party {
   settlementPartner Partner? @relation("PartnerParty")
   supplierPriceLists SupplierPriceList[]
   contractorTrips  ContractorTrip[]
+  whatsappSections WhatsAppSection[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -297,6 +299,8 @@ model Warehouse {
   transactions Transaction[] @relation("TxWarehouse")
   expenseSchedules WarehouseExpenseSchedule[]
   loans       Loan[]
+  whatsappSenders WhatsAppSender[]
+  whatsappSections WhatsAppSection[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1776,4 +1780,106 @@ model TreasuryClosing {
   createdAt  DateTime        @default(now())
 
   @@unique([treasuryId, prevId])
+}
+
+// واتساب: مرسل مسموح له. لا يُحذف، يوقف فقط. waUserId معرّف Meta الثابت: رقم من فعّل
+// «اسم مستخدم» في واتساب قد لا يصل مع الرسالة، فنتعرف عليه بالمعرّف.
+model WhatsAppSender {
+  id          Int        @id @default(autoincrement())
+  uid         String     @unique @default(cuid())
+  phone       String?    @unique
+  waUserId    String?    @unique
+  name        String
+  warehouse   Warehouse? @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+  warehouseId Int?
+  active      Boolean    @default(true)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  sections WhatsAppSection[]
+  messages WhatsAppMessage[]
+}
+
+// قسم في الوارد (المخزن، طلبيات عميل…). instructions محفوظة للـ agent لاحقاً، ولا شيء يقرؤها الآن
+model WhatsAppSection {
+  id           Int        @id @default(autoincrement())
+  uid          String     @unique @default(cuid())
+  name         String     @unique
+  instructions String     @default("")
+  party        Party?     @relation(fields: [partyId], references: [id], onDelete: SetNull)
+  partyId      Int?
+  warehouse    Warehouse? @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+  warehouseId  Int?
+  active       Boolean    @default(true)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  senders  WhatsAppSender[]
+  messages WhatsAppMessage[]
+}
+
+enum WhatsAppStatus {
+  NEW
+  REVIEWED
+  IGNORED
+}
+
+// NONE بدون ملف · HELD من رقم غير مسموح، لا ينزل إلا بطلب المالك · PENDING ينتظر التنزيل
+enum WhatsAppMediaStatus {
+  NONE
+  HELD
+  PENDING
+  READY
+  FAILED
+}
+
+model WhatsAppMessage {
+  id            Int             @id @default(autoincrement())
+  uid           String          @unique @default(cuid())
+  waMessageId   String          @unique // Meta تعيد الإرسال، فالقيد يمنع التكرار
+  phone         String?
+  waUserId      String?
+  profileName   String?
+  sender        WhatsAppSender? @relation(fields: [senderId], references: [id], onDelete: SetNull)
+  senderId      Int?
+  allowed       Boolean
+  section       WhatsAppSection? @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+  sectionId     Int? // null = بدون قسم، ينتظر اختيار المالك
+  type          String
+  text          String?
+  sentAt        DateTime
+  replyToWaId   String?
+  payload       Json
+  status        WhatsAppStatus  @default(NEW)
+  reviewedBy    User?           @relation(fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedById  Int?
+  reviewedAt    DateTime?
+
+  mediaStatus   WhatsAppMediaStatus @default(NONE)
+  mediaId       String?
+  mediaMime     String?
+  mediaName     String?
+  mediaAttempts Int                 @default(0)
+  mediaNextAt   DateTime?
+  mediaError    String?
+
+  createdAt DateTime      @default(now())
+  file      WhatsAppFile?
+
+  @@index([allowed, sentAt, id])
+  @@index([allowed, status, sectionId])
+  @@index([sectionId, sentAt])
+  @@index([mediaStatus, mediaNextAt])
+  @@index([replyToWaId])
+  @@index([phone])
+  @@index([waUserId])
+}
+
+// محتوى الملف داخل قاعدة البيانات: يبقى مع إعادة بناء الـ container ويدخل في نسختها الاحتياطية
+model WhatsAppFile {
+  messageId Int             @id
+  message   WhatsAppMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  data      Bytes
+  size      Int
+  createdAt DateTime        @default(now())
 }

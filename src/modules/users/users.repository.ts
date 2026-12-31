@@ -21,7 +21,7 @@ export class UsersRepository {
   }
 
   findByUid(uid: string) {
-    return this.prisma.user.findUnique({ where: { uid }, select: { id: true, uid: true, isPrimary: true } });
+    return this.prisma.user.findUnique({ where: { uid }, select: { id: true, uid: true, isPrimary: true, views: true } });
   }
 
   create(data: any) {

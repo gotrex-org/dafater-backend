@@ -12,8 +12,8 @@ export class UsersController {
   @Get() findAll(@Query() q: PaginationQueryDto) {
     return this.service.findAll(q);
   }
-  @Post() create(@Body() dto: CreateUserDto) {
-    return this.service.create(dto);
+  @Post() create(@Body() dto: CreateUserDto, @CurrentUser() user: any) {
+    return this.service.create(dto, user);
   }
   @Patch(':id') update(@Param('id') id: string, @Body() dto: UpdateUserDto, @CurrentUser() user: any) {
     return this.service.update(id, dto, user);

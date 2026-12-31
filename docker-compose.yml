@@ -43,6 +43,12 @@ services:
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN}
       PORT: "4000"
       CORS_ORIGIN: "http://localhost:3000,http://72.62.177.48,https://www.abo-shama.com,https://abo-shama.com"
+      # واتساب (اختياري): القيم في .env على السيرفر. بدونها البرنامج يعمل والربط متوقف
+      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
+      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
+      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+      WHATSAPP_WABA_ID: ${WHATSAPP_WABA_ID:-}
+      WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
     expose:
       - "4000"
     depends_on:
