@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestj
 import { DriverTripsService } from './driver-trips.service';
 import { AddPaymentDto, CreateDriverTripDto, LinkInvoiceDto, PatchWeightDiffDto, SetArrivalDto, UpdateDriverTripDto } from './dto/driver-trips.dto';
 import { Permissions } from '../../common/decorators/permissions.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 
 @Controller('driver-trips')
 @Permissions('manifests', 'driver-trips')
@@ -15,8 +16,8 @@ export class DriverTripsController {
 
   @Post()
   @Permissions('manifests', 'driver-trips', 'shipping')
-  create(@Body() dto: CreateDriverTripDto) {
-    return this.service.create(dto);
+  create(@Body() dto: CreateDriverTripDto, @CurrentUser() user: any) {
+    return this.service.create(dto, user?.intId);
   }
 
   @Get(':id')
@@ -43,8 +44,8 @@ export class DriverTripsController {
   }
 
   @Post(':id/payments')
-  addPayment(@Param('id') id: string, @Body() dto: AddPaymentDto) {
-    return this.service.addPayment(id, dto);
+  addPayment(@Param('id') id: string, @Body() dto: AddPaymentDto, @CurrentUser() user: any) {
+    return this.service.addPayment(id, dto, user?.intId);
   }
 
   @Delete(':id/payments/:payId')

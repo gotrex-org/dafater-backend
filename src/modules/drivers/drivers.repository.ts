@@ -27,12 +27,12 @@ export class DriversRepository {
   }
 
   // ── سلف السائق ──
-  async createAdvance(dto: CreateDriverAdvanceDto) {
+  async createAdvance(dto: CreateDriverAdvanceDto, createdById?: number) {
     const treasury = await this.prisma.treasuryAccount.findUnique({ where: { uid: dto.treasuryId }, select: { id: true } });
     if (!treasury) throw new BadRequestException('اختر الخزنة');
     return this.prisma.$transaction(async (tx) => {
       const cashTx = await tx.transaction.create({
-        data: { date: new Date(dto.date), type: 'سلفة سائق', cashOut: dto.amount, treasuryId: treasury.id, note: dto.note?.trim() || `سلفة (${dto.driverName})` },
+        data: { date: new Date(dto.date), type: 'سلفة سائق', cashOut: dto.amount, treasuryId: treasury.id, createdById, note: dto.note?.trim() || `سلفة (${dto.driverName})` },
       });
       return tx.driverAdvance.create({
         data: { driverName: dto.driverName, date: new Date(dto.date), amount: dto.amount, note: dto.note?.trim() || null, txId: cashTx.id },

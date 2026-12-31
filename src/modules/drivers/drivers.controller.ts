@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { Permissions } from '../../common/decorators/permissions.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { DriversService } from './drivers.service';
 import { CreateDriverDto, CreateDriverAdvanceDto, UpdateDriverDto } from './dto/drivers.dto';
@@ -14,7 +15,7 @@ export class DriversController {
 
   // ── سلف السائق ── (قبل ':id' عشان ماتتفهمش advances كـ id)
   @Post('advances')
-  createAdvance(@Body() dto: CreateDriverAdvanceDto) { return this.service.createAdvance(dto); }
+  createAdvance(@Body() dto: CreateDriverAdvanceDto, @CurrentUser() user: any) { return this.service.createAdvance(dto, user?.intId); }
 
   @Get('advances/:name')
   listAdvances(@Param('name') name: string) { return this.service.listAdvances(name); }

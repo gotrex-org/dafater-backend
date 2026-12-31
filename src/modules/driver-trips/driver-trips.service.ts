@@ -36,7 +36,7 @@ export class DriverTripsService {
     private prisma: PrismaService,
   ) {}
 
-  async create(dto: CreateDriverTripDto) {
+  async create(dto: CreateDriverTripDto, createdById?: number) {
     let manifestId: number | null = null;
     if (dto.manifestId) {
       const m = await this.repo.findManifestByUid(dto.manifestId);
@@ -91,6 +91,7 @@ export class DriverTripsService {
           type: 'driverFreight',
           cashOut: dto.initialPaid,
           treasuryId: treasury.id,
+          createdById,
           note: `دفعة أولى ناولون (${dto.driverName.trim()})`,
         } : undefined,
       );
@@ -111,6 +112,7 @@ export class DriverTripsService {
           type: 'driverTea',
           cashOut: dto.teaMoney,
           treasuryId: treasury.id,
+          createdById,
           note: `شاي سائق (${dto.driverName.trim()})`,
         } : undefined,
       );
@@ -295,7 +297,7 @@ export class DriverTripsService {
     return updated;
   }
 
-  async addPayment(uid: string, dto: AddPaymentDto) {
+  async addPayment(uid: string, dto: AddPaymentDto, createdById?: number) {
     const trip = await this.findOne(uid);
     const paymentType = dto.paymentType === 'delay' ? 'delay'
                       : dto.paymentType === 'weightDiff' ? 'weightDiff'
@@ -340,7 +342,7 @@ export class DriverTripsService {
       await this.repo.createPaymentWithTreasuryTx(
         { tripId: trip.id, date: new Date(dto.date), amount: dto.amount, paymentType, note: dto.note?.trim() || `على حساب المورد ${supplier.name}` },
         {
-          date: new Date(dto.date), type: 'ناولون سائق على مورد', partyId: supplier.id, credit: dto.amount, activity: 'SHIPPING',
+          date: new Date(dto.date), type: 'ناولون سائق على مورد', partyId: supplier.id, credit: dto.amount, activity: 'SHIPPING', createdById,
           note: dto.note?.trim() || `ناولون السائق ${trip.driverName}${vehicle ? ` — ${vehicle}` : ''} — عميل ${trip.clientName}`,
         },
       );
@@ -357,14 +359,14 @@ export class DriverTripsService {
     const txNote = dto.note?.trim() || (paymentType === 'delay' ? `دفع عطلة (${trip.driverName})` : paymentType === 'weightDiff' ? `دفع فرق وزن (${trip.driverName})` : paymentType === 'advance' ? `سلفة (${trip.driverName})` : `دفع ناولون (${trip.driverName})`);
     await this.repo.createPaymentWithTreasuryTx(
       { tripId: trip.id, date: new Date(dto.date), amount: dto.amount, paymentType, note: dto.note?.trim() || null },
-      treasury ? { date: new Date(dto.date), type: txType, cashOut: dto.amount, treasuryId: treasury.id, note: txNote } : undefined,
+      treasury ? { date: new Date(dto.date), type: txType, cashOut: dto.amount, treasuryId: treasury.id, createdById, note: txNote } : undefined,
     );
 
     // Legacy: when paying delay and a weightDiffAmount is bundled, create the weight-diff payment too
     if (paymentType === 'delay' && dto.weightDiffAmount && dto.weightDiffAmount > 0) {
       await this.repo.createPaymentWithTreasuryTx(
         { tripId: trip.id, date: new Date(dto.date), amount: dto.weightDiffAmount, paymentType: 'weightDiff', note: 'فرق وزن' },
-        treasury ? { date: new Date(dto.date), type: 'driverWeightDiff', cashOut: dto.weightDiffAmount, treasuryId: treasury.id, note: `فرق وزن (${trip.driverName})` } : undefined,
+        treasury ? { date: new Date(dto.date), type: 'driverWeightDiff', cashOut: dto.weightDiffAmount, treasuryId: treasury.id, createdById, note: `فرق وزن (${trip.driverName})` } : undefined,
       );
     }
 
