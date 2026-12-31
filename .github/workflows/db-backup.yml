@@ -1,0 +1,31 @@
+name: DB backup
+on:
+  push:
+    branches: [ops/db-backup]
+permissions: {}
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Dump on the server and read migration status
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          script: |
+            set -eu
+            umask 077
+            cd /root/projects
+            mkdir -p /root/dafater-backups
+            F=/root/dafater-backups/dafater-after-whatsapp-$(date -u +%Y%m%d-%H%M%S).dump
+            docker compose exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' < /dev/null > "$F"
+            echo DUMP_OK
+            docker compose exec -T postgres pg_restore -f /dev/null < "$F"
+            echo FILE_OK
+            echo "tables with data: $(docker compose exec -T postgres pg_restore -l < "$F" | grep -c 'TABLE DATA')"
+            ls -l "$F"
+            sha256sum "$F"
+            docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select count(*) total, count(finished_at) finished, count(rolled_back_at) rolled_back from _prisma_migrations" -c "select migration_name, finished_at, rolled_back_at from _prisma_migrations order by started_at desc limit 5" -c "select migration_name from _prisma_migrations where finished_at is null"' < /dev/null
+            docker compose ps --format '{{.Service}} {{.Status}}'
