@@ -28,20 +28,22 @@ export class TransactionsService {
 
   async recentChoices(user: any) {
     const u = await this.prisma.user.findUnique({
-      where: { id: user.intId }, select: { recentCashTargets: true, recentCategoryIds: true },
+      where: { id: user.intId }, select: { recentCashTargets: true, recentCategoryIds: true, recentTreasuryIds: true },
     });
-    return { targets: u?.recentCashTargets ?? [], categories: u?.recentCategoryIds ?? [] };
+    return { targets: u?.recentCashTargets ?? [], categories: u?.recentCategoryIds ?? [], treasuries: u?.recentTreasuryIds ?? [] };
   }
 
   async post(dto: PostEntryDto, user?: any) {
     const tx = await this.record(dto, user);
-    if (dto.type === EntryType.CASH && user?.intId) await this.rememberChoices(dto, user.intId);
+    if (user?.intId) await this.rememberChoices(dto, user.intId);
     return tx;
   }
 
-  /** ينقل الجهة والبند إلى أول القائمة. الحركة اتسجلت خلاص، فالفشل هنا لا يرجع خطأ للمستخدم. */
-  private async rememberChoices({ cashTarget, categoryId }: PostEntryDto, userId: number) {
+  /** ينقل الخزنة، والجهة والبند في صرف وتوريد النقدية، إلى أول القائمة. الحركة اتسجلت خلاص، فالفشل هنا لا يرجع خطأ للمستخدم. */
+  private async rememberChoices({ type, cashTarget, categoryId, treasuryId }: PostEntryDto, userId: number) {
     try {
+      if (treasuryId) await this.prisma.$executeRaw`UPDATE "User" SET "recentTreasuryIds" = array_prepend(${treasuryId}::text, array_remove("recentTreasuryIds", ${treasuryId}::text)) WHERE "id" = ${userId}`;
+      if (type !== EntryType.CASH) return;
       if (cashTarget) await this.prisma.$executeRaw`UPDATE "User" SET "recentCashTargets" = array_prepend(${cashTarget}::text, array_remove("recentCashTargets", ${cashTarget}::text)) WHERE "id" = ${userId}`;
       if (categoryId) await this.prisma.$executeRaw`UPDATE "User" SET "recentCategoryIds" = array_prepend(${categoryId}::text, array_remove("recentCategoryIds", ${categoryId}::text)) WHERE "id" = ${userId}`;
     } catch (e: any) {

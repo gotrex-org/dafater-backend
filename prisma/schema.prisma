@@ -133,6 +133,8 @@ model User {
   // آخر جهات وبنود استخدمها في صرف وتوريد النقدية، الأحدث أولاً — ترتيب القوائم له
   recentCashTargets String[] @default([])
   recentCategoryIds String[] @default([])
+  // آخر خزن سجّل عليها في الإدخال اليومي، الأحدث أولاً
+  recentTreasuryIds String[] @default([])
   // Incremented to revoke all outstanding JWTs (e.g. on PIN change / forced logout)
   tokenVersion   Int      @default(0)
   role         UserRole @default(STAFF)

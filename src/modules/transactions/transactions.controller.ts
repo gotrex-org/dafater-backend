@@ -24,7 +24,7 @@ export class TransactionsController {
     return this.service.freightLines(search);
   }
 
-  // ترتيب «الجهة» و«البند» للمستخدم نفسه: الأحدث استخداماً أولاً.
+  // ترتيب «الجهة» و«البند» و«حساب الخزنة» للمستخدم نفسه: الأحدث استخداماً أولاً.
   @Get('recent-choices')
   @Permissions('entry')
   recentChoices(@CurrentUser() user: any) {
