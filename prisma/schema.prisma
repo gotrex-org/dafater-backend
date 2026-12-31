@@ -152,6 +152,9 @@ model User {
   partnerPostingsAdded  PartnerPosting[]         @relation("PartnerPostingCreatedBy")
   invoiceEditRequests   InvoiceEditRequest[]
   deleteRequests        DeleteRequest[]
+  mcpCodes              McpCode[]
+  mcpGrants             McpGrant[]
+  pendingEntries        PendingEntry[]
   sessions              Session[]
   pushSubscriptions     PushSubscription[]
   notifications         Notification[]
@@ -1882,4 +1885,58 @@ model WhatsAppFile {
   data      Bytes
   size      Int
   createdAt DateTime        @default(now())
+}
+
+// ------------------------------ ربط Claude (MCP) ------------------------------
+
+// كود الموافقة: يُستبدل بتصريح مرة واحدة خلال دقائق. كل القيم السرية محفوظة hash فقط
+model McpCode {
+  hash        String   @id
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId      Int
+  clientId    String
+  redirectUri String
+  challenge   String
+  expiresAt   DateTime
+}
+
+// تصريح Claude لمستخدم. يعمل على /api/mcp فقط، ويتوقف مع تغيّر tokenVersion
+model McpGrant {
+  id               String   @id @default(cuid())
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId           Int
+  clientId         String
+  tokenVersion     Int
+  accessHash       String   @unique
+  accessExpiresAt  DateTime
+  refreshHash      String   @unique
+  refreshExpiresAt DateTime
+  createdAt        DateTime @default(now())
+
+  @@index([userId])
+}
+
+// POSTING = بدأ التسجيل ولم تُعرف نتيجته بعد، فلا يُعاد تلقائياً
+enum PendingEntryStatus {
+  PENDING
+  POSTING
+  POSTED
+  CANCELLED
+}
+
+// حركة جهّزها Claude وتنتظر تأكيد صاحبها من دفاتر. لا تدخل أي رصيد أو كشف أو تقرير
+model PendingEntry {
+  id        Int                @id @default(autoincrement())
+  uid       String             @unique @default(cuid())
+  user      User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    Int
+  payload   Json
+  hash      String // نفس الطلب المعلّق يرجع نفس الرابط
+  status    PendingEntryStatus @default(PENDING)
+  txUid     String?
+  expiresAt DateTime
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
+
+  @@index([userId, hash])
 }

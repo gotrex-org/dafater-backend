@@ -6,5 +6,6 @@ import { PartiesController } from './parties.controller';
 @Module({
   providers: [PartiesRepository, PartiesService],
   controllers: [PartiesController],
+  exports: [PartiesService],
 })
 export class PartiesModule {}

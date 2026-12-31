@@ -45,6 +45,7 @@ import { ChargeTypesModule } from './modules/charge-types/charge-types.module';
 import { PushModule } from './modules/push/push.module';
 import { DailyTasksModule } from './modules/daily-tasks/daily-tasks.module';
 import { TreasuryClosingsModule } from './modules/treasury-closings/treasury-closings.module';
+import { McpModule } from './modules/mcp/mcp.module';
 import { WhatsAppModule } from './modules/whatsapp/whatsapp.module';
 
 @Module({
@@ -99,6 +100,7 @@ import { WhatsAppModule } from './modules/whatsapp/whatsapp.module';
     TreasuryClosingsModule,
     DailyTasksModule,
     WhatsAppModule,
+    McpModule,
   ],
   providers: [
     // Rate limit first, then JWT (authenticate), then RBAC (authorize)

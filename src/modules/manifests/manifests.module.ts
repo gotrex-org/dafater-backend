@@ -4,5 +4,5 @@ import { ManifestsService } from './manifests.service';
 import { ManifestsController } from './manifests.controller';
 import { DriversModule } from '../drivers/drivers.module';
 
-@Module({ imports: [DriversModule], providers: [ManifestsRepository, ManifestsService], controllers: [ManifestsController] })
+@Module({ imports: [DriversModule], providers: [ManifestsRepository, ManifestsService], controllers: [ManifestsController], exports: [ManifestsService] })
 export class ManifestsModule {}

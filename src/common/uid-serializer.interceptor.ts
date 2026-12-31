@@ -50,7 +50,7 @@ export class UidSerializerInterceptor implements NestInterceptor {
   }
 }
 
-function present(value: unknown): unknown {
+export function present(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(present);
 
   if (value && typeof value === 'object' && !(value instanceof Date)) {

@@ -634,7 +634,7 @@ export class TransactionsService {
   }
 
   // يرجّع true لو الطرف والخزنة بنفس العملة.
-  private async checkPartyTreasury(partyUid: string, treasuryUid: string, hasRate = false) {
+  async checkPartyTreasury(partyUid: string, treasuryUid: string, hasRate = false) {
     const [party, treasury] = await Promise.all([
       this.prisma.party.findUnique({ where: { uid: partyUid }, select: { currency: true } }),
       this.prisma.treasuryAccount.findUnique({ where: { uid: treasuryUid }, select: { currency: true } }),
@@ -749,7 +749,8 @@ export class TransactionsService {
           action,
           entity: 'transactions',
           entityUid,
-          summary: summary != null ? summary + note : note ? note.slice(3) : null,
+          // via: حركة جهّزها Claude وأكدها المستخدم من دفاتر
+          summary: summary != null ? summary + note + (user.via ? ` — ${user.via}` : '') : note ? note.slice(3) : null,
           ...(diff && Object.keys(diff).length ? { diff } : {}),
           ...(action === 'UPDATE' && !user.admin ? { reviewStatus: 'PENDING' } : {}),
         },

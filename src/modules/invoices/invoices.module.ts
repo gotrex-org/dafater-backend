@@ -4,5 +4,5 @@ import { InvoicesService } from './invoices.service';
 import { InvoicesController } from './invoices.controller';
 import { InvoiceEditsService } from './invoice-edits.service';
 
-@Module({ providers: [InvoicesRepository, InvoicesService, InvoiceEditsService], controllers: [InvoicesController] })
+@Module({ providers: [InvoicesRepository, InvoicesService, InvoiceEditsService], controllers: [InvoicesController], exports: [InvoicesService] })
 export class InvoicesModule {}

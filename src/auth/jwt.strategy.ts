@@ -3,6 +3,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import { ConfigService } from '@nestjs/config';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { PrismaService } from '../prisma/prisma.service';
+import { AUTH_USER_INCLUDE, toAuthUser } from './auth-user';
 import { SESSION_IDLE_MS, SESSION_MAX_MS, SESSION_TOUCH_MS } from './session';
 
 export interface JwtPayload {
@@ -33,7 +34,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   async validate(payload: JwtPayload) {
     const user = await this.prisma.user.findUnique({
       where: { uid: payload.sub },
-      include: { party: { select: { uid: true, id: true, name: true } }, partner: { select: { id: true } } },
+      include: AUTH_USER_INCLUDE,
     });
     if (!user) throw new UnauthorizedException();
     if (payload.ver !== user.tokenVersion) throw new UnauthorizedException('انتهت صلاحية الجلسة');
@@ -57,24 +58,6 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       await this.prisma.session.update({ where: { id: session.id }, data: { lastSeenAt: new Date() } }).catch(() => undefined);
     }
 
-    return {
-      sid: session.id,
-      id: user.uid,
-      intId: user.id,
-      name: user.name,
-      admin: user.admin,
-      isPrimary: user.isPrimary,
-      views: user.views,
-      ledgerPartyIds: user.ledgerPartyIds ?? [],
-      treasuryIds: user.treasuryIds ?? [],
-      notifyTreasuryIds: user.notifyTreasuryIds ?? [],
-      closeTreasuryIds: user.closeTreasuryIds ?? [],
-      role: user.role,
-      partyId: user.party?.uid,
-      partyIntId: user.party?.id,
-      partyName: user.party?.name,
-      // مربوط باسم في التصفية — قسم التصفية بيظهر له (شوف SettlementViewerGuard)
-      settlementLinked: !!user.partner,
-    };
+    return { sid: session.id, ...toAuthUser(user) };
   }
 }

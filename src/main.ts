@@ -10,7 +10,10 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true });
   app.useBodyParser('json', { limit: '3mb' });
 
-  app.setGlobalPrefix('api');
+  app.setGlobalPrefix('api', {
+    // مسارات يحددها معيار OAuth، ويقرؤها Claude من جذر الموقع
+    exclude: ['.well-known/oauth-protected-resource', '.well-known/oauth-protected-resource/api/mcp', '.well-known/oauth-authorization-server'],
+  });
 
   app.enableCors({
     origin: (process.env.CORS_ORIGIN || 'http://localhost:3000').split(','),
