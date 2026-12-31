@@ -24,6 +24,13 @@ export class TransactionsController {
     return this.service.freightLines(search);
   }
 
+  // ترتيب «الجهة» و«البند» للمستخدم نفسه: الأحدث استخداماً أولاً.
+  @Get('recent-choices')
+  @Permissions('entry')
+  recentChoices(@CurrentUser() user: any) {
+    return this.service.recentChoices(user);
+  }
+
   @Get('pending')
   pending() {
     return this.service.pendingList();

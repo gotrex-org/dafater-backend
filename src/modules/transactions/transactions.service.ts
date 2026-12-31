@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { EntryType, PostEntryDto, ResolveDto, UpdateTransactionDto } from './dto/transactions.dto';
@@ -14,6 +14,8 @@ import { CARTONS_TOPUP_TYPE, cartonsAccount, isCartonName } from '../../common/c
 
 @Injectable()
 export class TransactionsService {
+  private readonly log = new Logger(TransactionsService.name);
+
   constructor(
     private repo: TransactionsRepository,
     private prisma: PrismaService,
@@ -24,7 +26,30 @@ export class TransactionsService {
     return this.repo.list(q, ownOnly ? user.intId : undefined);
   }
 
+  async recentChoices(user: any) {
+    const u = await this.prisma.user.findUnique({
+      where: { id: user.intId }, select: { recentCashTargets: true, recentCategoryIds: true },
+    });
+    return { targets: u?.recentCashTargets ?? [], categories: u?.recentCategoryIds ?? [] };
+  }
+
   async post(dto: PostEntryDto, user?: any) {
+    const tx = await this.record(dto, user);
+    if (dto.type === EntryType.CASH && user?.intId) await this.rememberChoices(dto, user.intId);
+    return tx;
+  }
+
+  /** ينقل الجهة والبند إلى أول القائمة. الحركة اتسجلت خلاص، فالفشل هنا لا يرجع خطأ للمستخدم. */
+  private async rememberChoices({ cashTarget, categoryId }: PostEntryDto, userId: number) {
+    try {
+      if (cashTarget) await this.prisma.$executeRaw`UPDATE "User" SET "recentCashTargets" = array_prepend(${cashTarget}::text, array_remove("recentCashTargets", ${cashTarget}::text)) WHERE "id" = ${userId}`;
+      if (categoryId) await this.prisma.$executeRaw`UPDATE "User" SET "recentCategoryIds" = array_prepend(${categoryId}::text, array_remove("recentCategoryIds", ${categoryId}::text)) WHERE "id" = ${userId}`;
+    } catch (e: any) {
+      this.log.warn(`recent choices not saved: ${e?.message}`);
+    }
+  }
+
+  private async record(dto: PostEntryDto, user?: any) {
     const createdById = user?.intId;
     const date = new Date(dto.date);
     const amt = dto.amount;
