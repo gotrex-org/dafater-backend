@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { paginate } from '../../common/pagination';
+import { paginateSearch } from '../../common/pagination';
 import { localDayRange } from '../../common/local-day';
 
 @Injectable()
@@ -14,15 +14,14 @@ export class AuditRepository {
   // date-only column, so the day bounds are resolved in the users' timezone.
   private buildWhere(q: PaginationQueryDto, base: any = {}) {
     const where: any = { ...base };
-    if (q.search) {
-      where.OR = [
-        { summary: { contains: q.search, mode: 'insensitive' } },
-        { userName: { contains: q.search, mode: 'insensitive' } },
-      ];
-    }
     const createdAt = localDayRange(q.from, q.to);
     if (createdAt) where.createdAt = createdAt;
     return where;
+  }
+
+  private list(q: PaginationQueryDto, base: any) {
+    return paginateSearch(this.prisma.auditLog, q, { where: this.buildWhere(q, base), orderBy: { createdAt: 'desc' } },
+      { summary: true, userName: true }, (r) => [r.summary, r.userName]);
   }
 
   findAll(q: PaginationQueryDto, user?: string, action?: string, review?: string) {
@@ -30,18 +29,12 @@ export class AuditRepository {
     // Unknown values are ignored rather than matching nothing.
     if (action && ['CREATE', 'UPDATE', 'DELETE'].includes(action)) base.action = action;
     if (review && ['PENDING', 'APPROVED', 'REJECTED'].includes(review)) base.reviewStatus = review;
-    return paginate(this.prisma.auditLog, q, {
-      where: this.buildWhere(q, base),
-      orderBy: { createdAt: 'desc' },
-    });
+    return this.list(q, base);
   }
 
   findTrash(q: PaginationQueryDto) {
-    return paginate(this.prisma.auditLog, q, {
-      // Prisma rejects a bare `null` on a Json column — SQL NULL is spelled `DbNull`.
-      where: this.buildWhere(q, { action: 'DELETE', snapshot: { not: Prisma.DbNull } }),
-      orderBy: { createdAt: 'desc' },
-    });
+    // Prisma rejects a bare `null` on a Json column — SQL NULL is spelled `DbNull`.
+    return this.list(q, { action: 'DELETE', snapshot: { not: Prisma.DbNull } });
   }
 
   findOneByUid(uid: string) {

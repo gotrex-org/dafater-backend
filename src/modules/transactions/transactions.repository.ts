@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { paginate } from '../../common/pagination';
+import { paginateSearch } from '../../common/pagination';
 import { deleteTransactionAndEffects } from '../../common/transaction-cascade';
 import { UpdateTransactionDto } from './dto/transactions.dto';
 
@@ -18,16 +18,11 @@ export class TransactionsRepository {
       gte: q.from ? new Date(q.from) : undefined,
       lt: q.to ? new Date(new Date(q.to).getTime() + 86400000) : undefined,
     };
-    if (q.search) where.OR = [
-      { type: { contains: q.search, mode: 'insensitive' } },
-      { note: { contains: q.search, mode: 'insensitive' } },
-      { party: { name: { contains: q.search, mode: 'insensitive' } } },
-    ];
-    return paginate(this.prisma.transaction, q, {
+    return paginateSearch(this.prisma.transaction, q, {
       where,
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
       include: TXN_INCLUDE,
-    });
+    }, { type: true, note: true, party: { select: { name: true } } }, (r) => [r.type, r.note, r.party?.name]);
   }
 
   create(data: any) {

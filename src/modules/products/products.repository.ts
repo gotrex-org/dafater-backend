@@ -3,7 +3,7 @@ import { InvoiceKind } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { agentRates } from '../../common/agent-rate';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { paginate } from '../../common/pagination';
+import { paginateSearch } from '../../common/pagination';
 import { CreateProductDto, UpdateProductDto } from './dto/products.dto';
 
 @Injectable()
@@ -19,13 +19,10 @@ export class ProductsRepository {
   }
 
   findAll(q: PaginationQueryDto) {
-    return paginate(this.prisma.product, q, {
-      where: {
-        hidden: false,
-        ...(q.search ? { name: { contains: q.search, mode: 'insensitive' as const } } : {}),
-      },
+    return paginateSearch(this.prisma.product, q, {
+      where: { hidden: false },
       orderBy: { name: 'asc' },
-    });
+    }, { name: true }, (r) => [r.name]);
   }
 
   findOne(id: string) {

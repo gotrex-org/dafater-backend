@@ -11,7 +11,7 @@ export function normalizeSearch(s: unknown): string {
     .replace(/[أإآٱ]/g, 'ا')
     .replace(/ة/g, 'ه')
     .replace(/ى/g, 'ي')
-    .replace(/[ً-ْـ]/g, '') // تشكيل وتطويل
+    .replace(/[ً-ْٰـ]/g, '') // تشكيل وتطويل
     .replace(/(\d)[,٬،](?=\d)/g, '$1')
     .replace(/٫/g, '.');
 }

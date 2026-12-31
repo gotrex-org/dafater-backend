@@ -2,7 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CLEARANCE_EXPENSE_TYPE as CLEARANCE_TYPE } from '../clearance/clearance.repository';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { paginate } from '../../common/pagination';
+import { paginateSearch } from '../../common/pagination';
 import { CreateManifestDto, UpdateManifestDto } from './dto/manifests.dto';
 
 // عملية البيع الخارجي المربوطة — بنفس شكل الفاتورة المربوطة عشان الشاشات تعرضها زيها.
@@ -14,21 +14,15 @@ export class ManifestsRepository {
 
   findAll(q: PaginationQueryDto) {
     const where: any = {};
-    if (q.search) where.OR = [
-      { no: { contains: q.search } },
-      { clientName: { contains: q.search, mode: 'insensitive' } },
-      { driverName: { contains: q.search, mode: 'insensitive' } },
-      { vehicleNo: { contains: q.search, mode: 'insensitive' } },
-    ];
     if (q.from || q.to) where.date = {
       gte: q.from ? new Date(q.from) : undefined,
       lt: q.to ? new Date(new Date(q.to).getTime() + 86400000) : undefined,
     };
-    return paginate(this.prisma.manifest, q, {
+    return paginateSearch(this.prisma.manifest, q, {
       where,
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
       include: { items: { orderBy: { id: 'asc' } }, driverTrips: { select: { arrivalDate: true } }, invoice: { select: { uid: true, no: true, date: true, kind: true } }, deal: DEAL_LINK },
-    });
+    }, { no: true, clientName: true, driverName: true, vehicleNo: true }, (r) => [r.no, r.clientName, r.driverName, r.vehicleNo]);
   }
 
   // شاشة الكشف بتعرض شريط السلسلة (فاتورة ← كشف ← رحلة ← تخليص)، فمحتاجة

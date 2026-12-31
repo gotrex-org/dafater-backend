@@ -19,9 +19,9 @@ export class InvoicesController {
     @Query() q: PaginationQueryDto,
     @Query('kind') kind?: InvoiceKind,
     @Query('partyId') partyId?: string,
-    @Query('includeHidden') includeHidden?: string,
+    @Query('archived') archived?: string,
   ) {
-    return this.service.findAll(q, kind, partyId, includeHidden === 'true');
+    return this.service.findAll(q, kind, partyId, archived === 'true');
   }
 
   @Get('next-no')

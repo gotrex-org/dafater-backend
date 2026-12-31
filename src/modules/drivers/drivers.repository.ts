@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { paginate } from '../../common/pagination';
+import { paginateSearch } from '../../common/pagination';
 import { deleteTransactionAndEffects } from '../../common/transaction-cascade';
 import { CreateDriverDto, CreateDriverAdvanceDto, UpdateDriverDto } from './dto/drivers.dto';
 
@@ -10,10 +10,7 @@ export class DriversRepository {
   constructor(private prisma: PrismaService) {}
 
   async findAll(q: PaginationQueryDto) {
-    const result = await paginate(this.prisma.driver, q, {
-      where: q.search ? { name: { contains: q.search, mode: 'insensitive' as const } } : {},
-      orderBy: { name: 'asc' },
-    });
+    const result = await paginateSearch(this.prisma.driver, q, { where: {}, orderBy: { name: 'asc' } }, { name: true }, (r) => [r.name]);
     // إثراء بكل سائق: سلفة مصروفة + عطلات مكتسبة + متبقي السلفة (العطلات بتسدّد السلفة أوتوماتيك).
     const [advByName, delayByName] = await Promise.all([
       this.prisma.driverAdvance.groupBy({ by: ['driverName'], _sum: { amount: true } }),

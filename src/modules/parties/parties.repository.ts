@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PartyRole } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { paginate } from '../../common/pagination';
+import { paginateSearch } from '../../common/pagination';
 import { CreatePartyDto, UpdatePartyDto } from './dto/party.dto';
 
 const LINKED_SELECT = { id: true, uid: true, name: true, role: true, currency: true, opening: true } as const;
@@ -17,13 +17,12 @@ export class PartiesRepository {
       ...(includeHidden ? {} : { hidden: false }),
       // قائمة الإخفاء (ledgerPartyIds) — الأطراف اللي الموظف مايشوفهاش تتشال من القائمة كمان.
       ...(excludeUids?.length ? { uid: { notIn: excludeUids } } : {}),
-      ...(q.search ? { name: { contains: q.search, mode: 'insensitive' as const } } : {}),
     };
-    return paginate(this.prisma.party, q, {
+    return paginateSearch(this.prisma.party, q, {
       where,
       orderBy: { name: 'asc' },
       include: { linkedParty: { select: LINKED_SELECT }, linkedFrom: { select: LINKED_SELECT } },
-    });
+    }, { name: true }, (r) => [r.name]);
   }
 
   findOneByUid(uid: string) {

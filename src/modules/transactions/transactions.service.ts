@@ -5,7 +5,8 @@ import { EntryType, PostEntryDto, ResolveDto, UpdateTransactionDto } from './dto
 import { TransactionsRepository } from './transactions.repository';
 import { assertCashCurrency } from '../../common/currency-guard';
 import { normalizeAr } from '../settlement/settlement-items.repository';
-import { repriceAgentRows, requireAgentRate } from '../../common/agent-rate';
+import { agentRates, repriceAgentRows, requireAgentRate } from '../../common/agent-rate';
+import { rateAtDate } from '../../common/usd-fifo';
 import { txnOwner } from '../../common/txn-owner';
 import { backdateNote } from '../../common/local-day';
 import { SHIP_KIND_LABEL, SHIPPING_EXPENSE_TX_TYPE } from '../../common/vehicle-profit';
@@ -31,6 +32,12 @@ export class TransactionsService {
       where: { id: user.intId }, select: { recentCashTargets: true, recentCategoryIds: true, recentTreasuryIds: true },
     });
     return { targets: u?.recentCashTargets ?? [], categories: u?.recentCategoryIds ?? [], treasuries: u?.recentTreasuryIds ?? [] };
+  }
+
+  async agentRate(date?: string) {
+    const d = date ? new Date(date) : new Date();
+    if (Number.isNaN(d.getTime())) throw new BadRequestException('التاريخ غير صحيح');
+    return { rate: rateAtDate(await agentRates(this.prisma), d) ?? null };
   }
 
   async post(dto: PostEntryDto, user?: any) {

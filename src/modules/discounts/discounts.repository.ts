@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { DiscountRecurrence } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { paginate } from '../../common/pagination';
+import { paginateSearch } from '../../common/pagination';
 import { CreateDiscountDto, CreateDiscountScheduleDto } from './dto/discounts.dto';
 
 const DISCOUNT_INCLUDE = { party: true } as const;
@@ -119,16 +119,15 @@ export class DiscountsRepository {
 
   findAll(q: PaginationQueryDto) {
     const where: any = {};
-    if (q.search) where.party = { name: { contains: q.search, mode: 'insensitive' } };
     if (q.from || q.to) where.date = {
       gte: q.from ? new Date(q.from) : undefined,
       lt: q.to ? new Date(new Date(q.to).getTime() + 86400000) : undefined,
     };
-    return paginate(this.prisma.discount, q, {
+    return paginateSearch(this.prisma.discount, q, {
       where,
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
       include: DISCOUNT_INCLUDE,
-    });
+    }, { party: { select: { name: true } } }, (r) => [r.party?.name]);
   }
 
   findByUid(id: string) {

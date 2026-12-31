@@ -42,8 +42,8 @@ function sameContent(a: UpdateInvoiceDto, b: UpdateInvoiceDto) {
 export class InvoicesService {
   constructor(private repo: InvoicesRepository, private balances: BalancesService, private prisma: PrismaService) {}
 
-  async findAll(q: PaginationQueryDto, kind?: InvoiceKind, partyId?: string, includeHidden = false) {
-    const result = await this.repo.findAll(q, kind, partyId, includeHidden);
+  async findAll(q: PaginationQueryDto, kind?: InvoiceKind, partyId?: string, archived = false) {
+    const result = await this.repo.findAll(q, kind, partyId, archived);
     // فاتورة دولار تُفتح من القائمة مباشرة، فلازم تحمل سعرها من دورة الدولار.
     if (!result.data.some((inv: any) => inv.currency === 'USD')) return result;
     const { byInvoice } = await this.balances.usdFifo();

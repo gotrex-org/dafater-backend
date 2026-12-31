@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { InvoiceKind, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { paginate } from '../../common/pagination';
+import { paginateSearch } from '../../common/pagination';
 import { INVOICE_CHARGES_TX_TYPE, INVOICE_CONTRACTOR_FREIGHT_TYPE } from '../../common/activity';
 import { assertCashCurrency, assertCashTreasury, assertLineCashTreasury } from '../../common/currency-guard';
 import { CreateInvoiceDto, UpdateInvoiceDto, CommissionDto } from './dto/invoices.dto';
@@ -26,26 +26,22 @@ type Totals = { itemsTotal: number; chargesTotal: number; paid: number; discount
 export class InvoicesRepository {
   constructor(private prisma: PrismaService) {}
 
-  findAll(q: PaginationQueryDto, kind?: InvoiceKind, partyId?: string, includeHidden = false) {
+  findAll(q: PaginationQueryDto, kind?: InvoiceKind, partyId?: string, archived = false) {
     const where: any = {};
     if (kind) where.kind = kind;
-    // المؤرشفة تختفي من القوايم والتابات — إلا لما نطلبها صراحةً (شاشة الأرشيف).
-    if (!includeHidden) where.hidden = false;
+    // القوائم والتابات تعرض غير المؤرشف، وشاشة الأرشيف تعرض المؤرشف وحده.
+    where.hidden = archived;
     // فواتير طرف بعينه — بيستخدمها عرض «تابات فواتير العميل» بدل البحث بالاسم.
     if (partyId) where.party = { uid: partyId };
-    if (q.search) where.OR = [
-      { no: { contains: q.search } },
-      { party: { name: { contains: q.search, mode: 'insensitive' } } },
-    ];
     if (q.from || q.to) where.date = {
       gte: q.from ? new Date(q.from) : undefined,
       lt: q.to ? new Date(new Date(q.to).getTime() + 86400000) : undefined,
     };
-    return paginate(this.prisma.invoice, q, {
+    return paginateSearch(this.prisma.invoice, q, {
       where,
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
       include: INVOICE_INCLUDE,
-    });
+    }, { no: true, party: { select: { name: true } } }, (r) => [r.no, r.party?.name]);
   }
 
   findOne(id: string) {

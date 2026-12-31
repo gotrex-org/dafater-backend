@@ -2,7 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { InvoiceKind, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { paginate } from '../../common/pagination';
+import { paginateSearch } from '../../common/pagination';
 import { CreateReturnDto, UpdateReturnDto } from './dto/returns.dto';
 import { assertCashCurrency, assertCashTreasury } from '../../common/currency-guard';
 
@@ -21,19 +21,15 @@ export class ReturnsRepository {
   findAll(q: PaginationQueryDto, kind?: InvoiceKind) {
     const where: any = {};
     if (kind) where.kind = kind;
-    if (q.search) where.OR = [
-      { no: { contains: q.search } },
-      { party: { name: { contains: q.search, mode: 'insensitive' } } },
-    ];
     if (q.from || q.to) where.date = {
       gte: q.from ? new Date(q.from) : undefined,
       lt: q.to ? new Date(new Date(q.to).getTime() + 86400000) : undefined,
     };
-    return paginate(this.prisma.return, q, {
+    return paginateSearch(this.prisma.return, q, {
       where,
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
       include: RETURN_INCLUDE,
-    });
+    }, { no: true, party: { select: { name: true } } }, (r) => [r.no, r.party?.name]);
   }
 
   findOne(id: string) {

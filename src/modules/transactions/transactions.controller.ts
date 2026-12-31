@@ -31,6 +31,13 @@ export class TransactionsController {
     return this.service.recentChoices(user);
   }
 
+  // سعر الوكيل في تاريخ التحويل، لعرض المبلغ المستلم بعملة الخزنة الأخرى قبل التسجيل.
+  @Get('agent-rate')
+  @Permissions('entry')
+  agentRate(@Query('date') date?: string) {
+    return this.service.agentRate(date);
+  }
+
   @Get('pending')
   pending() {
     return this.service.pendingList();

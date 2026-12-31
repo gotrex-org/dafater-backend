@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { OrderStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { paginate } from '../../common/pagination';
+import { paginate, paginateSearch } from '../../common/pagination';
 import { CreateOrderDto, UpdateOrderDto, ReceiveOrderDto } from './dto/orders.dto';
 
 @Injectable()
@@ -12,19 +12,15 @@ export class OrdersRepository {
   findAll(q: PaginationQueryDto, done?: boolean) {
     const where: any = {};
     if (done !== undefined) where.status = done ? OrderStatus.DONE : OrderStatus.NEW;
-    if (q.search) where.OR = [
-      { name: { contains: q.search, mode: 'insensitive' } },
-      { party: { name: { contains: q.search, mode: 'insensitive' } } },
-    ];
     if (q.from || q.to) where.date = {
       gte: q.from ? new Date(q.from) : undefined,
       lt: q.to ? new Date(new Date(q.to).getTime() + 86400000) : undefined,
     };
-    return paginate(this.prisma.order, q, {
+    return paginateSearch(this.prisma.order, q, {
       where,
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
       include: { items: true, party: { select: { uid: true, name: true } } },
-    });
+    }, { name: true, party: { select: { name: true } } }, (r) => [r.name, r.party?.name]);
   }
 
   create(dto: CreateOrderDto) {

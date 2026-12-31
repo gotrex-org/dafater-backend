@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
-import { paginate } from '../../common/pagination';
+import { paginateSearch } from '../../common/pagination';
 import { INVOICE_CHARGES_TX_TYPE } from '../../common/activity';
 import { assertCashCurrency, assertCashTreasury, assertLineCashTreasury } from '../../common/currency-guard';
 import { CreateDealDto, DealCommissionDto } from './dto/deals.dto';
@@ -22,16 +22,12 @@ export class DealsRepository {
 
   findAll(q: PaginationQueryDto) {
     const where: any = {};
-    if (q.search) where.OR = [
-      { no: { contains: q.search } },
-      { client: { name: { contains: q.search, mode: 'insensitive' } } },
-      { supplier: { name: { contains: q.search, mode: 'insensitive' } } },
-    ];
     if (q.from || q.to) where.date = {
       gte: q.from ? new Date(q.from) : undefined,
       lt: q.to ? new Date(new Date(q.to).getTime() + 86400000) : undefined,
     };
-    return paginate(this.prisma.deal, q, { where, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], include: DEAL_INCLUDE });
+    return paginateSearch(this.prisma.deal, q, { where, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], include: DEAL_INCLUDE },
+      { no: true, client: { select: { name: true } }, supplier: { select: { name: true } } }, (r) => [r.no, r.client?.name, r.supplier?.name]);
   }
 
   findOne(uid: string) {
