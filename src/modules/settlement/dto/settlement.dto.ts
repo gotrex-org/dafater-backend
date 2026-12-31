@@ -69,6 +69,11 @@ export class FixedRateDto {
   @IsOptional() @IsNumber() @Min(0) @Max(100) percent?: number;
 }
 
+/** تعديل صنف من الأرشيف: الكمية (بدونها = كل المتاح) مع المبلغ للوحدة أو النسبة. */
+export class PostedItemDto extends FixedRateDto {
+  @IsOptional() @IsNumber() @Min(0) qty?: number | null;
+}
+
 /** دفعة تسلّمها الاسم من مستحقه — تنزل في كشف حسابه. */
 export class PartnerPaymentDto {
   @Matches(DAY, { message: 'يجب أن يكون التاريخ بصيغة YYYY-MM-DD' })

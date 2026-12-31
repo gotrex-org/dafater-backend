@@ -1496,7 +1496,8 @@ model PartnerItem {
   dealId    Int?
   product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
   productId Int
-  // كمية معينة من الصنف في المستند (مش شرط كله). null = كل الكمية، وأكبر من المستند = المستند كله.
+  // كمية معينة من الصنف في المستند (مش شرط كله). null = كل الكمية. الصنف ممكن يتختار على
+  // أجزاء: كل جزء سطر لوحده، ومجموعهم مايعدّيش كمية المستند (settlement/item-split.ts).
   // القيمة = متوسط سعر الصنف في المستند × الكمية دي.
   qty       Float?
   // واحد بس من الاتنين (كتابة واحد بتمسح التاني)
@@ -1519,8 +1520,7 @@ model PartnerItem {
   updatedAt DateTime @updatedAt
 
   @@index([postingId])
-  @@unique([partnerId, invoiceId, productId])
-  @@unique([partnerId, dealId, productId])
+  @@index([partnerId])
   @@index([invoiceId])
   @@index([dealId])
 }

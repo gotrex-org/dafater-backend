@@ -122,6 +122,35 @@ async function settlementSnapshot(p: PrismaService, uid: string, parts: string[]
     return { partnerName: partner.name, invoiceNo: invoice.no, rate: row?.rate ?? null, note: row?.note ?? null };
   }
 
+  // settlement/:partner/items/:itemUid/... — كمية صنف أو مبلغه، ومنها تعديل الأرشيف
+  if (section === 'items' && tail) {
+    const row = await p.partnerItem.findUnique({
+      where: { uid: tail },
+      include: {
+        partner: { select: { name: true } }, product: { select: { name: true } }, posting: { select: { no: true } },
+        invoice: { select: { no: true } }, deal: { select: { no: true } },
+      },
+    });
+    if (!row) return null;
+    return {
+      settlementItem: row.product.name, partnerName: row.partner.name, docNo: row.invoice?.no ?? row.deal?.no ?? null,
+      postingNo: row.posting?.no ?? null, qty: row.postedQty ?? row.qty, rate: row.rate, percent: row.percent, amount: row.postedAmount,
+    };
+  }
+
+  // settlement/:partner/shipping/:manifestUid/amount — مبلغ العربية، ومنه تعديل الأرشيف
+  if (section === 'shipping' && tail) {
+    const row = await p.partnerManifest.findFirst({
+      where: { partner: { uid: partnerUid ?? uid }, manifest: { uid: tail } },
+      include: { partner: { select: { name: true } }, manifest: { select: { no: true } }, posting: { select: { no: true } } },
+    });
+    if (!row) return null;
+    return {
+      settlementItem: `شحن كشف #${row.manifest.no}`, partnerName: row.partner.name, docNo: null,
+      postingNo: row.posting?.no ?? null, amount: row.postedAmount ?? row.amount,
+    };
+  }
+
   // settlement/:partner/price-lists/:uid — uid القائمة يأتي من الريسبونس
   return p.supplierPriceList.findUnique({
     where: { uid },
@@ -425,6 +454,10 @@ function buildSummary(entity: string, snap: any): string | null {
       return `رحلة سائق: ${n(s.driverName)}${s.agreedFreight ? ' — ناولون ' + n(s.agreedFreight) : ''}`;
     case 'settlement': {
       // اللقطة تختلف بحسب القسم: اسم، حركة رأس مال، مبلغ للوحدة، أو قائمة أسعار
+      if (s.settlementItem) {
+        const price = s.rate != null ? ` × ${fmtAmount(s.rate)}` : s.percent != null ? ` × ${s.percent}%` : '';
+        return `تصفية ${n(s.partnerName)}: ${s.settlementItem}${s.docNo ? ` (#${s.docNo})` : ''}${s.qty != null ? ` — ${s.qty}${price}` : ''}${s.amount != null ? ` = ${fmtAmount(s.amount)}` : ''}${s.postingNo ? ` — ترحيل #${s.postingNo}` : ''}`;
+      }
       if (s.shareBasis) {
         const how = s.shareBasis === 'FIXED' ? 'تصفية ثابتة'
           : `رأس مال ${fmtAmount(s.capital)}`;

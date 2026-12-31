@@ -1,14 +1,15 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { BalancesService } from '../balances/balances.service';
 import { SettlementRepository } from './settlement.repository';
-import { DocKind, ItemRefInput, SettlementItemsRepository, normalizeAr } from './settlement-items.repository';
+import { DocKind, SettlementItemsRepository, normalizeAr, splitRow } from './settlement-items.repository';
+import { QTY_EPS, splitQty } from './item-split';
 import { LEDGER_TYPES, LedgerRow, SettlementLedgerRepository } from './settlement-ledger.repository';
 import { SettlementTrucks } from './settlement-trucks';
 import { SettlementShipping } from './settlement-shipping';
 import {
   CreatePartnerDto, CreatePriceListDto, PartnerUpsertDto, SelectInvoicesDto,
   SetItemWeekDto, UpdatePartnerVehicleDto, UpdatePriceListDto,
-  CapitalMovementDto, FixedRateDto, SelectItemsDto, SelectManifestsDto, ShippingAmountDto,
+  CapitalMovementDto, FixedRateDto, PostedItemDto, SelectItemsDto, SelectManifestsDto, ShippingAmountDto,
 } from './dto/settlement.dto';
 
 /**
@@ -821,11 +822,14 @@ export class SettlementService {
     return this.shipping.remove(partner.id, manifestUid);
   }
 
-  /** كتابة المبلغ النقدي للعربية (الموافقة) — للمدير. */
+  /** كتابة المبلغ النقدي للعربية (الموافقة)، أو تعديله من الأرشيف — للمدير. */
   async setShippingAmount(partnerUid: string, manifestUid: string, dto: ShippingAmountDto, me: Requester) {
     const partner = await this.access(partnerUid, me);
     this.requireShipping(partner);
-    return this.shipping.setAmount(partner.id, manifestUid, Number(dto.amount));
+    const { posted } = await this.shipping.setAmount(partner.id, manifestUid, Number(dto.amount));
+    // عربية من الأرشيف: كشف الحساب والحركات بالمبلغ الجديد
+    if (posted) await this.syncLedger(partner);
+    return { ok: true };
   }
 
   /** تفاصيل عربية: أصنافها، واتباع منها إيه وفين، وفرق سعر الشراء. */
@@ -874,6 +878,11 @@ export class SettlementService {
       return priced > 0 ? legs.reduce((s, l) => s + (l?.egp ?? 0), 0) / priced : null;
     };
 
+    // أجزاء نفس الصنف من نفس المستند — كمية كل جزء والباقي بيتوزعوا مع بعض
+    const partKey = (r: (typeof rows)[number]) => `${r.invoiceId ?? ''}:${r.dealId ?? ''}:${r.productId}`;
+    const parts = new Map<string, typeof rows>();
+    for (const r of rows) parts.set(partKey(r), [...(parts.get(partKey(r)) ?? []), r]);
+
     const list = rows.flatMap((r) => {
       let doc: {
         kind: DocKind; uid: string; no: string; date: Date; supplierName: string; currency: string;
@@ -901,7 +910,8 @@ export class SettlementService {
       // لكمية أقل من المختارة بيقصرها على اللي في المستند
       const docQty = doc.lines.reduce((s, it) => s + it.qty, 0);
       const docValue = doc.fx == null ? null : doc.lines.reduce((s, it) => s + it.qty * it.price, 0) * doc.fx;
-      const qty = r.qty != null ? Math.min(r.qty, docQty) : docQty;
+      const split = splitQty(docQty, parts.get(partKey(r))!.map(splitRow));
+      const qty = split.qty.get(r.id) ?? 0;
       const value = docValue == null ? null : docQty > 0 ? (docValue * qty) / docQty : 0;
       const live = !r.approved ? null
         : r.rate != null ? qty * r.rate
@@ -939,8 +949,10 @@ export class SettlementService {
         qty: r2(shownQty),
         /** كمية الصنف في المستند كله — الكمية المختارة جزء منها أو كلها */
         docQty: r2(docQty),
-        /** اتختار جزء من الكمية مش كلها */
-        partial: r.qty != null,
+        /** جزء من كمية المستند مش كلها */
+        partial: docQty - shownQty > QTY_EPS,
+        /** أقصى كمية لهذا الجزء: كمية المستند ناقص باقي الأجزاء */
+        maxQty: r2(shownQty + split.left),
         value: shownValue == null ? null : r2(shownValue),
         rate: r.rate,
         percent: r.percent,
@@ -979,8 +991,8 @@ export class SettlementService {
 
   /**
    * «اختيار الأصناف»: أسطر فواتير الشراء والبيع الخارجي اللي اسم صنفها فيه المكتوب،
-   * في الفترة المحددة، متجمّعة بالمستند ومعاها مين سجّلها. كل صنف عليه علامة لو
-   * مختار للاسم ده (وموافق عليه ولا لأ).
+   * في الفترة المحددة، متجمّعة بالمستند ومعاها مين سجّلها. كل صنف معاه الأجزاء
+   * المختارة للاسم ده والباقي المتاح.
    */
   async searchItems(partnerUid: string, q: string, from: string | undefined, to: string | undefined, me: Requester) {
     const partner = await this.access(partnerUid, me);
@@ -995,16 +1007,16 @@ export class SettlementService {
     const invIds = [...new Set(lines.filter((l) => l.kind === 'invoice').map((l) => l.docId))];
     const dealIds = [...new Set(lines.filter((l) => l.kind === 'deal').map((l) => l.docId))];
     const marks = await this.items.marks(partner.id, invIds, dealIds);
-    const mark = new Map(marks.map((m) => [
-      m.dealId ? `deal:${m.dealId}:${m.productId}` : `invoice:${m.invoiceId}:${m.productId}`, m,
-    ]));
+    const mark = new Map<string, typeof marks>();
+    for (const m of marks) {
+      const k = m.dealId ? `deal:${m.dealId}:${m.productId}` : `invoice:${m.invoiceId}:${m.productId}`;
+      mark.set(k, [...(mark.get(k) ?? []), m]);
+    }
 
     const docs = new Map<string, {
       kind: DocKind; invoiceId: string; invoiceNo: string; date: Date; supplierName: string; buyer: string | null;
       items: Map<number, {
-        productId: string; productName: string; unit: string | null; qty: number; selected: boolean; approved: boolean;
-        /** الكمية المختارة لو جزء من الصنف، وإلا null = كله */
-        chosenQty: number | null;
+        productId: string; productName: string; unit: string | null; qty: number; marks: typeof marks;
       }>;
     }>();
     for (const l of lines) {
@@ -1019,15 +1031,26 @@ export class SettlementService {
       }
       const it = doc.items.get(l.productId);
       if (it) { it.qty += l.qty; continue; }
-      const m = mark.get(`${key}:${l.productId}`);
       doc.items.set(l.productId, {
         productId: l.product.uid, productName: l.product.name, unit: l.product.unit,
-        qty: l.qty, selected: m !== undefined, approved: m?.approved === true, chosenQty: m?.qty ?? null,
+        qty: l.qty, marks: mark.get(`${key}:${l.productId}`) ?? [],
       });
     }
     return [...docs.values()].map((doc) => ({
       ...doc,
-      items: [...doc.items.values()].map((it) => ({ ...it, qty: r2(it.qty) })),
+      items: [...doc.items.values()].map(({ marks: picked, ...it }) => {
+        const { qty, left } = splitQty(it.qty, picked.map(splitRow));
+        return {
+          ...it,
+          qty: r2(it.qty),
+          /** الباقي المتاح للاختيار */
+          left: r2(left),
+          /** الأجزاء المختارة لهذا الاسم، كل جزء بكميته */
+          picks: picked.map((m) => ({
+            id: m.uid, qty: r2(qty.get(m.id) ?? 0), approved: m.approved, posted: m.postingId != null && m.postedAmount != null,
+          })),
+        };
+      }),
     }));
   }
 
@@ -1036,55 +1059,46 @@ export class SettlementService {
     const partner = await this.access(partnerUid, me);
     this.requireFixedBasis(partner);
     const keys = await this.items.resolve(dto.items);
-    const withQty = keys.map((k, i) => ({ ...k, qty: this.checkQty(dto.items[i].qty, k.docQty) }));
-    const added = await this.items.add(partner.id, withQty, me.admin);
+    const added = await this.items.add(partner.id, keys, me.admin);
     await this.syncLedger(partner);
     return { ok: true, added, skipped: keys.length - added };
   }
 
   /**
-   * الكمية المختارة من الصنف: فاضية أو = كمية المستند → كل الكمية (null)، وغير كده لازم
-   * تكون أكبر من صفر ومش أكتر من كمية الصنف في المستند.
+   * كمية جزء من الصنف: أكبر من صفر ومش أكتر من المتاح له (المستند ناقص باقي الأجزاء).
+   * فاضية = كل المتاح، ولو هو المستند كله ترجع null فتفضل ماشية معاه.
    */
-  private checkQty(qty: number | null | undefined, docQty: number) {
-    if (qty == null) return null;
+  private checkQty(qty: number | null | undefined, item: { maxQty: number; docQty: number }) {
+    const whole = Math.abs(item.maxQty - item.docQty) <= QTY_EPS;
+    if (qty == null) return whole ? null : item.maxQty;
     if (!(qty > 0)) throw new BadRequestException('الكمية يجب أن تكون أكبر من صفر');
-    if (qty > docQty + 1e-9) {
-      throw new BadRequestException(`الكمية أكبر من كمية الصنف في المستند (${r2(docQty)})`);
+    if (qty > item.maxQty + QTY_EPS) {
+      throw new BadRequestException(`الكمية أكبر من المتاح من الصنف في المستند (${item.maxQty})`);
     }
-    return Math.abs(qty - docQty) <= 1e-9 ? null : qty;
+    return whole && Math.abs(qty - item.docQty) <= QTY_EPS ? null : qty;
   }
 
-  /** تعديل الكمية المختارة من صنف — للمالك فقط، وقبل الترحيل. */
-  async setItemQty(partnerUid: string, ref: ItemRefInput, qty: number | null | undefined, me: Requester) {
+  /** تعديل كمية جزء من صنف — للمالك فقط، وقبل الترحيل. الفرق يرجع للباقي المتاح. */
+  async setItemQty(partnerUid: string, itemUid: string, qty: number | null | undefined, me: Requester) {
     const partner = await this.access(partnerUid, me);
     this.requireFixedBasis(partner);
     if (!me.admin) throw new ForbiddenException('تعديل الكمية للمدير فقط');
-    const [key] = await this.items.resolve([ref]);
-    const row = await this.items.find(partner.id, key);
-    if (!row) throw new NotFoundException('هذا الصنف غير محدد في التصفية');
-    if (row.postingId) throw new BadRequestException('الصنف مرحّل لكشف الحساب وكميته مثبّتة. احذف الترحيل الأول');
-    await this.items.setQty(row.id, this.checkQty(qty, key.docQty));
+    const row = await this.items.byUid(partner.id, itemUid);
+    if (row.postingId) throw new BadRequestException('الصنف مرحّل لكشف الحساب. عدّله من الأرشيف');
+    const item = (await this.fixedItems(partner)).find((v) => v.rowId === row.id);
+    if (!item) throw new NotFoundException('هذا الصنف غير محدد في التصفية');
+    await this.items.setQty(row.id, this.checkQty(qty, item));
     const list = await this.fixedItems(partner);
     await this.syncLedger(partner, list);
-    const found = this.forViewer(list.filter((v) => v.id === row.uid), me)[0];
-    if (!found) throw new NotFoundException('هذا الصنف غير محدد في التصفية');
-    return found;
-  }
-
-  private async itemRow(partner: PartnerRow, ref: ItemRefInput) {
-    const [key] = await this.items.resolve([ref]);
-    const row = await this.items.find(partner.id, key);
-    if (!row) throw new NotFoundException('هذا الصنف غير محدد في التصفية');
-    return row;
+    return this.forViewer(list.filter((v) => v.rowId === row.id), me)[0];
   }
 
   /** إزالة صنف — للمالك فقط. صاحب الاسم يضيف أصنافاً فقط. */
-  async removeItem(partnerUid: string, ref: ItemRefInput, me: Requester) {
+  async removeItem(partnerUid: string, itemUid: string, me: Requester) {
     const partner = await this.access(partnerUid, me);
     if (!me.admin) throw new ForbiddenException('إزالة الأصناف للمدير فقط');
-    const row = await this.itemRow(partner, ref);
-    if (row.postingId) throw new BadRequestException('الصنف مرحّل لكشف الحساب. احذف الترحيل الأول');
+    const row = await this.items.byUid(partner.id, itemUid);
+    if (row.postingId) throw new BadRequestException('الصنف مرحّل لكشف الحساب. احذف الترحيل أولاً');
     // حركة المستحق في حسابه بتتمسح معاه (onDelete Cascade)
     await this.items.remove(row.id);
     return { ok: true };
@@ -1094,22 +1108,13 @@ export class SettlementService {
    * كتابة المبلغ للوحدة أو النسبة على صنف مختار — واحد منهم، وكتابته هي
    * الموافقة لو صاحب الاسم هو اللي أضافه، وبعدها الصنف بيروح الأرشيف.
    */
-  async setItemRate(partnerUid: string, ref: ItemRefInput, dto: FixedRateDto, me: Requester) {
+  async setItemRate(partnerUid: string, itemUid: string, dto: FixedRateDto, me: Requester) {
     const partner = await this.access(partnerUid, me);
     this.requireFixedBasis(partner);
-    let data: { rate: number | null; percent: number | null; approved: boolean };
-    if (dto.percent != null) {
-      if (!(dto.percent > 0) || dto.percent > 100) {
-        throw new BadRequestException('النسبة يجب أن تكون أكبر من صفر وحتى 100%');
-      }
-      data = { rate: null, percent: dto.percent, approved: true };
-    } else {
-      if (!(Number(dto.rate) > 0)) throw new BadRequestException('المبلغ للوحدة يجب أن يكون أكبر من صفر');
-      data = { rate: Number(dto.rate), percent: null, approved: true };
-    }
-    const row = await this.itemRow(partner, ref);
-    if (row.postingId) throw new BadRequestException('الصنف مرحّل لكشف الحساب ومبلغه مثبّت. احذف الترحيل الأول');
-    await this.items.update(row.id, data);
+    const data = this.checkRate(dto);
+    const row = await this.items.byUid(partner.id, itemUid);
+    if (row.postingId) throw new BadRequestException('الصنف مرحّل لكشف الحساب. عدّله من الأرشيف');
+    await this.items.update(row.id, { ...data, approved: true });
     const list = await this.fixedItems(partner);
     await this.syncLedger(partner, list);
     const found = this.forViewer(list.filter((v) => v.id === row.uid), me)[0];
@@ -1117,12 +1122,51 @@ export class SettlementService {
     return found;
   }
 
+  /** المبلغ للوحدة أو النسبة — واحد بس منهم. */
+  private checkRate(dto: FixedRateDto): { rate: number | null; percent: number | null } {
+    if (dto.percent != null) {
+      if (!(dto.percent > 0) || dto.percent > 100) {
+        throw new BadRequestException('النسبة يجب أن تكون أكبر من صفر وحتى 100%');
+      }
+      return { rate: null, percent: dto.percent };
+    }
+    if (!(Number(dto.rate) > 0)) throw new BadRequestException('المبلغ للوحدة يجب أن يكون أكبر من صفر');
+    return { rate: Number(dto.rate), percent: null };
+  }
+
+  /**
+   * تعديل صنف من الأرشيف — للمدير فقط: كميته والمبلغ للوحدة أو النسبة. الترحيل نفسه (رقمه
+   * وتاريخه) يفضل زي ما هو، وكشف الحساب والحركات بتتحدّث بالمستحق الجديد. سعر الشراء
+   * يفضل المثبّت ساعة الترحيل.
+   */
+  async editPosted(partnerUid: string, itemUid: string, dto: PostedItemDto, me: Requester) {
+    const partner = await this.access(partnerUid, me);
+    this.requireFixedBasis(partner);
+    if (!me.admin) throw new ForbiddenException('تعديل الأرشيف للمدير فقط');
+    const rate = this.checkRate(dto);
+    const row = await this.items.byUid(partner.id, itemUid);
+    const item = (await this.fixedItems(partner)).find((v) => v.rowId === row.id);
+    if (!item?.posted) throw new BadRequestException('الصنف غير مرحّل. عدّله من «الأصناف»');
+    const qty = this.checkQty(dto.qty, item);
+    const postedQty = qty ?? item.maxQty;
+    if (rate.percent != null && row.postedPrice == null) {
+      throw new BadRequestException('سعر شراء الصنف غير معروف، فلا يمكن حساب النسبة. اكتب مبلغاً للوحدة');
+    }
+    const postedAmount = r2(rate.rate != null ? postedQty * rate.rate : (postedQty * row.postedPrice! * rate.percent!) / 100);
+    if (!(postedAmount > 0)) throw new BadRequestException('المستحق يجب أن يكون أكبر من صفر');
+    await this.items.updatePosted(row.id, { qty, ...rate, postedQty, postedAmount });
+    const list = await this.fixedItems(partner);
+    await this.syncLedger(partner, list);
+    await this.syncCapitalAfterFixed();
+    return this.forViewer(list.filter((v) => v.rowId === row.id), me)[0];
+  }
+
   // ------------------------------- الترحيل -------------------------------
 
   /**
    * ترحيل لكشف الحساب — للمدير فقط: كل الأصناف المسعّرة اللي لسه مااترحّلتش بتتسجل
    * مرة واحدة كأنها قيمة فاتورة (سطر واحد في الكشف)، وقيمها بتتثبّت، وبتروح الأرشيف.
-   * الصنف المرحّل مايترحّلش تاني (ولا يتعدّل مبلغه) إلا لو الترحيل اتحذف.
+   * الصنف المرحّل مايترحّلش تاني إلا لو الترحيل اتحذف، وتعديله من الأرشيف (editPosted).
    */
   async postItems(partnerUid: string, dto: { date?: string; note?: string }, me: Requester) {
     const partner = await this.access(partnerUid, me);

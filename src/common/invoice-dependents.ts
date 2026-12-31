@@ -60,6 +60,7 @@ export async function assertInvoiceDependents(
   // ── أصناف مرحّلة في التصفية: الكمية والسعر ثابتين ساعة الترحيل.
   const posted = await db.partnerItem.findMany({
     where: { invoiceId: inv.id, postingId: { not: null } },
+    distinct: ['partnerId', 'productId'], // الصنف ممكن يكون مرحّل على أجزاء
     select: { productId: true, partner: { select: { name: true } } },
   });
   for (const p of posted) {
@@ -118,6 +119,7 @@ export async function assertDealDependents(
 ) {
   const posted = await db.partnerItem.findMany({
     where: { dealId, postingId: { not: null } },
+    distinct: ['partnerId', 'productId'],
     select: { productId: true, product: { select: { name: true } }, partner: { select: { name: true } } },
   });
   if (!posted.length) return;

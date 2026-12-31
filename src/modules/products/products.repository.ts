@@ -149,32 +149,23 @@ export class ProductsRepository {
       }
 
       // أصناف التصفية — من غير النقل دي كانت بتتمسح مع الصنف المدموج (Cascade) حتى المرحّلة.
-      // لو نفس الاسم عنده الصنفين على نفس المستند: المرحّل يغلب، ولو الاتنين مرحّلين
-      // الكمية والمستحق بيتجمعوا في سطر الأساسي، ولو مفيش مرحّل سعر الأساسي يغلب.
-      for (const item of await tx.partnerItem.findMany({ where: { productId: { in: sourceIds } } })) {
-        const existing = await tx.partnerItem.findFirst({
-          where: { partnerId: item.partnerId, invoiceId: item.invoiceId, dealId: item.dealId, productId: targetId },
-        });
-        if (!existing) {
-          await tx.partnerItem.update({ where: { id: item.id }, data: { productId: targetId } });
-        } else if (item.postingId && existing.postingId) {
-          await tx.partnerItem.update({
-            where: { id: existing.id },
-            data: {
-              postedQty: (existing.postedQty ?? 0) + (item.postedQty ?? 0),
-              postedAmount: (existing.postedAmount ?? 0) + (item.postedAmount ?? 0),
-            },
-          });
-          await tx.partnerItem.delete({ where: { id: item.id } });
-        } else if (item.postingId) {
-          await tx.partnerItem.delete({ where: { id: existing.id } });
-          await tx.partnerItem.update({ where: { id: item.id }, data: { productId: targetId } });
-        } else {
-          if (!existing.postingId && existing.rate == null && existing.percent == null && (item.rate != null || item.percent != null)) {
-            await tx.partnerItem.update({ where: { id: existing.id }, data: { rate: item.rate, percent: item.percent } });
-          }
-          await tx.partnerItem.delete({ where: { id: item.id } });
-        }
+      // كل سطر بيتنقل زي ما هو بسعره ومستحقه. لو المستند فيه أكتر من صنف من المدموجين،
+      // «كل الكمية» (null) بتتكتب برقمها قبل الدمج عشان ماتاخدش كمية الصنف التاني.
+      const mergedIds = [targetId, ...sourceIds];
+      const picked = await tx.partnerItem.findMany({ where: { productId: { in: mergedIds } } });
+      for (const item of picked) {
+        const lines: { productId: number; qty: number }[] = item.invoiceId != null
+          ? await tx.invoiceItem.findMany({ where: { invoiceId: item.invoiceId, productId: { in: mergedIds } }, select: { productId: true, qty: true } })
+          : await tx.dealItem.findMany({ where: { dealId: item.dealId!, productId: { in: mergedIds } }, select: { productId: true, qty: true } });
+        const own = lines.filter((l) => l.productId === item.productId).reduce((s, l) => s + l.qty, 0);
+        const mixed = lines.some((l) => l.productId !== item.productId);
+        const qty = item.qty == null && mixed
+          ? own - picked.filter((o) => o.id !== item.id && o.partnerId === item.partnerId && o.invoiceId === item.invoiceId
+              && o.dealId === item.dealId && o.productId === item.productId)
+            .reduce((s, o) => s + (o.postedQty ?? o.qty ?? 0), 0)
+          : item.qty;
+        if (qty === item.qty && item.productId === targetId) continue;
+        await tx.partnerItem.update({ where: { id: item.id }, data: { productId: targetId, qty } });
       }
 
       const where = { productId: { in: sourceIds } };

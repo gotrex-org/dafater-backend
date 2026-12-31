@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { QTY_EPS, splitQty } from './item-split';
 
 /** تطبيع للبحث: «فريده» تلاقي «فريدة»، و«احمد» تلاقي «أحمد». */
 export function normalizeAr(s: string) {
@@ -31,10 +32,16 @@ export interface ItemKey {
   productId: number;
 }
 
-/** المرجع ومعاه كمية الصنف في المستند كله — للتحقق من الكمية المختارة. */
+/** المرجع ومعاه كمية الصنف في المستند كله والكمية المطلوبة (null = كل الباقي). */
 export interface ResolvedItem extends ItemKey {
   docQty: number;
+  qty: number | null;
 }
+
+/** سطر PartnerItem للتوزيع: المرحّل بكميته المثبّتة. */
+export const splitRow = (r: { id: number; qty: number | null; postingId: number | null; postedQty: number | null; postedAmount: number | null }) => ({
+  id: r.id, qty: r.qty, posted: r.postingId != null && r.postedAmount != null ? r.postedQty : null,
+});
 
 /** سطر شراء موحّد من فاتورة أو بيع خارجي. */
 export interface PurchaseLine {
@@ -142,7 +149,11 @@ export class SettlementItemsRepository {
   marks(partnerId: number, invoiceIds: number[], dealIds: number[]) {
     return this.prisma.partnerItem.findMany({
       where: { partnerId, OR: [{ invoiceId: { in: invoiceIds } }, { dealId: { in: dealIds } }] },
-      select: { invoiceId: true, dealId: true, productId: true, approved: true, qty: true },
+      select: {
+        id: true, uid: true, invoiceId: true, dealId: true, productId: true, approved: true, qty: true,
+        postingId: true, postedQty: true, postedAmount: true,
+      },
+      orderBy: { id: 'asc' },
     });
   }
 
@@ -184,26 +195,54 @@ export class SettlementItemsRepository {
       if (r.kind === 'deal') {
         const g = deal.get(`${r.invoiceId}:${r.productId}`);
         if (!g) throw new NotFoundException('الصنف غير موجود في عملية البيع الخارجي');
-        return { invoiceId: null, dealId: g.line.dealId, productId: g.line.productId, docQty: g.qty };
+        return { invoiceId: null, dealId: g.line.dealId, productId: g.line.productId, docQty: g.qty, qty: r.qty ?? null };
       }
       const g = inv.get(`${r.invoiceId}:${r.productId}`);
       if (!g) throw new NotFoundException('الصنف غير موجود في فاتورة الشراء، أو الفاتورة وهمية');
-      return { invoiceId: g.line.invoiceId, dealId: null, productId: g.line.productId, docQty: g.qty };
+      return { invoiceId: g.line.invoiceId, dealId: null, productId: g.line.productId, docQty: g.qty, qty: r.qty ?? null };
     });
   }
 
-  async add(partnerId: number, keys: (ItemKey & { qty: number | null })[], approved: boolean) {
-    const { count } = await this.prisma.partnerItem.createMany({
-      data: keys.map((k) => ({ partnerId, invoiceId: k.invoiceId, dealId: k.dealId, productId: k.productId, qty: k.qty, approved })),
-      skipDuplicates: true,
+  /**
+   * إضافة أصناف: كل كمية مختارة سطر لوحده، والباقي يفضل متاح. بدون كمية = كل الباقي.
+   * القفل على الاسم بيمنع إن ضغطتين في نفس اللحظة ياخدوا نفس الكمية مرتين.
+   */
+  async add(partnerId: number, keys: ResolvedItem[], approved: boolean) {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Partner" WHERE "id" = ${partnerId} FOR UPDATE`;
+      let added = 0;
+      for (const k of keys) {
+        const where = { partnerId, invoiceId: k.invoiceId, dealId: k.dealId, productId: k.productId };
+        const rows = await tx.partnerItem.findMany({
+          where, select: { id: true, qty: true, postingId: true, postedQty: true, postedAmount: true },
+        });
+        const { left } = splitQty(k.docQty, rows.map(splitRow));
+        if (!left) {
+          // اتختار كله قبل كده
+          if (k.qty != null) throw new BadRequestException('لا يوجد باقٍ من هذا الصنف في المستند. حدّث الصفحة');
+          continue;
+        }
+        if (k.qty != null && !(k.qty > 0)) throw new BadRequestException('الكمية يجب أن تكون أكبر من صفر');
+        if (k.qty != null && k.qty > left + QTY_EPS) {
+          throw new BadRequestException(`الكمية أكبر من المتبقي من الصنف (${Math.round(left * 100) / 100})`);
+        }
+        const all = k.qty == null || Math.abs(k.qty - left) <= QTY_EPS;
+        await tx.partnerItem.create({ data: { ...where, qty: all ? (rows.length ? left : null) : k.qty, approved } });
+        added++;
+      }
+      return added;
     });
-    return count;
   }
 
-  find(partnerId: number, key: ItemKey) {
-    return this.prisma.partnerItem.findFirst({
-      where: { partnerId, invoiceId: key.invoiceId, dealId: key.dealId, productId: key.productId },
-    });
+  async byUid(partnerId: number, uid: string) {
+    const row = await this.prisma.partnerItem.findUnique({ where: { uid } });
+    if (!row || row.partnerId !== partnerId) throw new NotFoundException('هذا الصنف غير محدد في التصفية');
+    return row;
+  }
+
+  /** تعديل صنف مرحّل: الكمية والسعر المثبّتين ومستحقهم مع بعض، والترحيل نفسه زي ما هو. */
+  updatePosted(id: number, data: { qty: number | null; rate: number | null; percent: number | null; postedQty: number; postedAmount: number }) {
+    return this.prisma.partnerItem.update({ where: { id }, data });
   }
 
   setQty(id: number, qty: number | null) {

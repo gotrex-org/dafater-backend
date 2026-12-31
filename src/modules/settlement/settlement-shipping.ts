@@ -114,12 +114,18 @@ export class SettlementShipping {
     return { ok: true };
   }
 
-  /** كتابة المبلغ النقدي للعربية — وده الموافقة لو صاحب الاسم هو اللي أضافها. */
+  /**
+   * كتابة المبلغ النقدي للعربية — وده الموافقة لو صاحب الاسم هو اللي أضافها. المرحّلة
+   * (من الأرشيف) مبلغها المثبّت بيتعدّل معاه، والترحيل نفسه زي ما هو.
+   */
   async setAmount(partnerId: number, manifestUid: string, amount: number) {
     if (!(amount > 0)) throw new BadRequestException('المبلغ يجب أن يكون أكبر من صفر');
     const row = await this.row(partnerId, manifestUid);
-    if (row.postingId) throw new BadRequestException('العربية مرحّلة لكشف الحساب ومبلغها مثبّت. احذف الترحيل أولاً');
-    await this.prisma.partnerManifest.update({ where: { id: row.id }, data: { amount: r2(amount), approved: true } });
-    return { ok: true };
+    const posted = row.postingId != null;
+    await this.prisma.partnerManifest.update({
+      where: { id: row.id },
+      data: { amount: r2(amount), approved: true, ...(posted ? { postedAmount: r2(amount) } : {}) },
+    });
+    return { posted };
   }
 }

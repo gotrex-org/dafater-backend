@@ -7,7 +7,7 @@ import { SettlementViewerGuard } from './settlement-viewer.guard';
 import {
   CreatePartnerDto, CreatePriceListDto, PartnerUpsertDto, SelectInvoicesDto, SelectManifestsDto, ShippingAmountDto,
   SetItemWeekDto, UpdatePartnerVehicleDto, UpdatePriceListDto,
-  CapitalMovementDto, FixedRateDto, ItemQtyDto, PartnerPaymentDto, PostItemsDto, SelectItemsDto,
+  CapitalMovementDto, FixedRateDto, PostedItemDto, ItemQtyDto, PartnerPaymentDto, PostItemsDto, SelectItemsDto,
 } from './dto/settlement.dto';
 
 /**
@@ -155,44 +155,46 @@ export class SettlementController {
   }
 
   /** إزالة صنف — للمدير فقط. */
-  @Delete(':partnerId/items/:invoiceId/:productId')
+  @Delete(':partnerId/items/:itemId')
   @AdminOnly()
-  removeItem(
-    @Param('partnerId') partnerId: string,
-    @Param('invoiceId') invoiceId: string,
-    @Param('productId') productId: string,
-    @CurrentUser() me: Requester,
-    @Query('kind') kind?: string,
-  ) {
-    return this.service.removeItem(partnerId, { invoiceId, productId, kind: kind === 'deal' ? 'deal' : 'invoice' }, me);
+  removeItem(@Param('partnerId') partnerId: string, @Param('itemId') itemId: string, @CurrentUser() me: Requester) {
+    return this.service.removeItem(partnerId, itemId, me);
   }
 
-  /** الكمية المختارة من الصنف (جزء من المستند أو كله) — للمدير فقط، وقبل الترحيل. */
-  @Put(':partnerId/items/:invoiceId/:productId/qty')
+  /** كمية الجزء المختار من الصنف — للمدير فقط، وقبل الترحيل. */
+  @Put(':partnerId/items/:itemId/qty')
   @AdminOnly()
   setItemQty(
     @Param('partnerId') partnerId: string,
-    @Param('invoiceId') invoiceId: string,
-    @Param('productId') productId: string,
+    @Param('itemId') itemId: string,
     @Body() dto: ItemQtyDto,
     @CurrentUser() me: Requester,
-    @Query('kind') kind?: string,
   ) {
-    return this.service.setItemQty(partnerId, { invoiceId, productId, kind: kind === 'deal' ? 'deal' : 'invoice' }, dto.qty, me);
+    return this.service.setItemQty(partnerId, itemId, dto.qty, me);
   }
 
   /** كتابة المبلغ للوحدة أو النسبة على صنف مختار — وهي الموافقة عليه. */
-  @Put(':partnerId/items/:invoiceId/:productId')
+  @Put(':partnerId/items/:itemId/rate')
   @AdminOnly()
   setItemRate(
     @Param('partnerId') partnerId: string,
-    @Param('invoiceId') invoiceId: string,
-    @Param('productId') productId: string,
+    @Param('itemId') itemId: string,
     @Body() dto: FixedRateDto,
     @CurrentUser() me: Requester,
-    @Query('kind') kind?: string,
   ) {
-    return this.service.setItemRate(partnerId, { invoiceId, productId, kind: kind === 'deal' ? 'deal' : 'invoice' }, dto, me);
+    return this.service.setItemRate(partnerId, itemId, dto, me);
+  }
+
+  /** تعديل صنف من الأرشيف (مرحّل): كميته ومبلغه، وكشف الحساب يتحدّث. */
+  @Put(':partnerId/items/:itemId/posted')
+  @AdminOnly()
+  editPosted(
+    @Param('partnerId') partnerId: string,
+    @Param('itemId') itemId: string,
+    @Body() dto: PostedItemDto,
+    @CurrentUser() me: Requester,
+  ) {
+    return this.service.editPosted(partnerId, itemId, dto, me);
   }
 
   // -------------------------------- الترحيل --------------------------------
