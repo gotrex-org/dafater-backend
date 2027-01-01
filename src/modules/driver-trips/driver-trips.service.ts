@@ -4,7 +4,8 @@ import { DriverTripsRepository } from './driver-trips.repository';
 import { DriversService } from '../drivers/drivers.service';
 import { AppConfigService } from '../config/config.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { autoPairTrip, copyTripToManifest, syncManifestTrips, syncTripDocToManifest } from '../../common/manifest-trip-sync';
+import { hasDoc, sameDoc, takenForTrip } from '../../common/doc-link';
+import { autoPairTrip, copyTripToManifest, syncManifestTrips, syncPairDocs, syncTripDocToManifest } from '../../common/manifest-trip-sync';
 
 function daysBetween(from: Date, to: Date): number {
   return Math.ceil((to.getTime() - from.getTime()) / (1000 * 60 * 60 * 24));
@@ -170,9 +171,12 @@ export class DriverTripsService {
       this.repo.candidateInvoices(trip.partyId, trip.invoiceId ?? null),
       this.repo.candidateDeals(trip.partyId, (trip as any).dealId ?? null),
     ]);
+    // المربوط بكشف عربية أخرى لا يُعرض: المستند يتربط مرة واحدة
+    const free = (d: any) => !takenForTrip(d, { id: trip.id, manifestId: trip.manifestId });
+    const strip = ({ manifests: _m, driverTrip: _t, ...d }: any) => d;
     return [
-      ...invoices.map((i) => ({ ...i, type: 'invoice' as const })),
-      ...deals.map((d) => ({ ...d, items: [], type: 'deal' as const })),
+      ...invoices.filter(free).map(strip).map((i) => ({ ...i, type: 'invoice' as const })),
+      ...deals.filter(free).map(strip).map((d) => ({ ...d, items: [], type: 'deal' as const })),
     ].sort((a, b) => b.date.getTime() - a.date.getTime());
   }
 
@@ -198,10 +202,9 @@ export class DriverTripsService {
       if (trip.partyId && deal.clientId !== trip.partyId) {
         throw new BadRequestException('العملية ليست لنفس عميل الرحلة');
       }
-      const linkedTrip = (deal as any).driverTrip as { uid: string } | null;
-      if (linkedTrip && linkedTrip.uid !== uid) {
-        throw new BadRequestException('هذه العملية مرتبطة برحلة أخرى');
-      }
+      const by = takenForTrip(deal, trip);
+      if (by) throw new BadRequestException(`عملية البيع الخارجي رقم ${deal.no} مربوطة بالفعل: ${by}. فك الربط هناك أولاً`);
+      await this.assertManifestFollows(trip, { dealId: deal.id });
       return this.repo.update(uid, { dealId: deal.id, invoiceId: null });
     }
 
@@ -211,11 +214,22 @@ export class DriverTripsService {
     if (trip.partyId && invoice.partyId !== trip.partyId) {
       throw new BadRequestException('الفاتورة ليست لنفس عميل الرحلة');
     }
-    const linked = (invoice as any).driverTrip as { uid: string } | null;
-    if (linked && linked.uid !== uid) {
-      throw new BadRequestException('هذه الفاتورة مرتبطة برحلة أخرى');
-    }
+    const by = takenForTrip(invoice, trip);
+    if (by) throw new BadRequestException(`الفاتورة رقم ${invoice.no} مربوطة بالفعل: ${by}. فك الربط هناك أولاً`);
+    await this.assertManifestFollows(trip, { invoiceId: invoice.id });
     return this.repo.update(uid, { invoiceId: invoice.id, dealId: null });
+  }
+
+  /** كشف عربية الرحلة بياخد مستندها. لو عليه مستند تاني غير مستند الرحلة، الربط هيخلّيهم مختلفين. */
+  private async assertManifestFollows(trip: any, next: { invoiceId?: number; dealId?: number }) {
+    if (!trip.manifestId) return;
+    const m = await this.prisma.manifest.findUnique({
+      where: { id: trip.manifestId },
+      select: { no: true, invoiceId: true, dealId: true, invoice: { select: { no: true } }, deal: { select: { no: true } } },
+    });
+    if (!m || !hasDoc(m) || sameDoc(m, next) || sameDoc(m, trip)) return;
+    const cur = m.invoice ? `الفاتورة رقم ${m.invoice.no}` : `البيع الخارجي رقم ${m.deal?.no}`;
+    throw new BadRequestException(`كشف العربية رقم ${m.no} مربوط بمستند آخر: ${cur}. غيّر الربط من كشف العربية`);
   }
 
   async update(uid: string, dto: UpdateDriverTripDto) {
@@ -245,6 +259,17 @@ export class DriverTripsService {
             `كشف رقم ${m.no} خروجه من مكتب شحن — مالوش كشف سائق عندنا`,
           );
         }
+        if (m.id !== before.manifestId && hasDoc(before)) {
+          // على الرحلة مستند: الكشف لازم يقدر ياخده، وإلا يبقى كل واحد على مستند
+          if (hasDoc(m) && !sameDoc(m, before)) {
+            throw new BadRequestException(`كشف رقم ${m.no} مربوط بفاتورة غير فاتورة الرحلة. فك ربط إحداهما أولاً`);
+          }
+          const holder = await this.prisma.manifest.findFirst({
+            where: { id: { not: m.id }, ...(before.invoiceId != null ? { invoiceId: before.invoiceId } : { dealId: before.dealId }) },
+            select: { no: true },
+          });
+          if (holder) throw new BadRequestException(`فاتورة الرحلة مربوطة بكشف العربية رقم ${holder.no}. فك الربط هناك أولاً`);
+        }
         manifestId = m.id;
       }
     }
@@ -272,9 +297,8 @@ export class DriverTripsService {
     });
     // ربط الرحلة بكشف عربية بيربطها بفاتورة الكشف تلقائياً، وبيانات السائق بتنزل على الكشف
     if (manifestId) {
-      await syncManifestTrips(this.prisma, manifestId);
-      // الكشف من غير مستند والرحلة عليها فاتورة: الكشف ياخدها
-      await syncTripDocToManifest(this.prisma, updated.id);
+      // والعكس: الكشف من غير مستند والرحلة عليها فاتورة، الكشف ياخدها
+      await syncPairDocs(this.prisma, manifestId, updated.id);
       await copyTripToManifest(this.prisma, updated.id);
     }
     // فك الربط بالكشف صريح (manifestId = null) مابيرجعش يتربط تلقائياً

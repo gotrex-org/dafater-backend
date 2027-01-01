@@ -7,6 +7,7 @@ import { CartonsTopupDto, CreateManifestDto, LoadingPaymentDto, ShippingExpenseD
 import { CARTONS_TOPUP_TYPE, cartonsAccount } from '../../common/cartons-account';
 import { lastShiftRates, shiftPreview, syncDocCosts, syncManifestCosts } from '../../common/manifest-costs';
 import { LOADING_PAY_TYPE, loadingAccount } from '../../common/loading-account';
+import { HOLDERS, takenForManifest } from '../../common/doc-link';
 import { ManifestsRepository } from './manifests.repository';
 import { DriversService } from '../drivers/drivers.service';
 import { autoPairManifest, copyManifestToTrip, propagateManifestEdit, syncManifestTrips } from '../../common/manifest-trip-sync';
@@ -336,6 +337,7 @@ export class ManifestsService {
   async create(dto: CreateManifestDto, createdById?: number) {
     dto = this.normalizeCosts(dto);
     if (dto.invoiceId && dto.dealId) throw new BadRequestException('اربط الكشف بفاتورة أو بعملية بيع خارجي، وليس الاثنين');
+    await this.assertDocFree(dto, { id: null, ours: (dto.vehicleSource ?? 'OURS') === 'OURS', hasTrip: false });
     const finalNo = dto.no?.trim() || (await this.repo.nextNoForClient(dto.clientName));
     const manifest = await this.repo.create(dto, finalNo);
     if (dto.driverName?.trim()) {
@@ -363,7 +365,10 @@ export class ManifestsService {
     const touchesDoc = dto.invoiceId !== undefined || dto.dealId !== undefined;
     const cur = await this.prisma.manifest.findUnique({
       where: { uid: id },
-      select: { invoiceId: true, dealId: true, clientName: true, invoice: { select: { uid: true } }, deal: { select: { uid: true } } },
+      select: {
+        id: true, vehicleSource: true, _count: { select: { driverTrips: true } },
+        invoiceId: true, dealId: true, clientName: true, invoice: { select: { uid: true } }, deal: { select: { uid: true } },
+      },
     });
     if (!cur) throw new NotFoundException('الكشف غير موجود');
     const prev = { invoiceId: cur.invoiceId, dealId: cur.dealId, clientName: cur.clientName };
@@ -372,6 +377,9 @@ export class ManifestsService {
     const docChanged = (dto.invoiceId !== undefined && (dto.invoiceId || null) !== (cur.invoice?.uid ?? null))
       || (dto.dealId !== undefined && (dto.dealId || null) !== (cur.deal?.uid ?? null));
     if (clientChanged || docChanged) await this.assertDocForClient(dto, cur.clientName);
+    if (docChanged) {
+      await this.assertDocFree(dto, { id: cur.id, ours: (dto.vehicleSource ?? cur.vehicleSource) === 'OURS', hasTrip: cur._count.driverTrips > 0 });
+    }
     const manifest = await this.repo.update(id, dto);
     // رحلة السائق بتتربط/تتفك مع فاتورة كشف عربيتها
     if (touchesDoc) await syncManifestTrips(this.prisma, manifest.id, prev);
@@ -396,6 +404,36 @@ export class ManifestsService {
     if (docChanged && (prev.invoiceId != null || prev.dealId != null)) await syncDocCosts(this.prisma, prev, createdById);
     return manifest;
   }
+  /** الفاتورة أو البيع الخارجي يتربط مرة واحدة (common/doc-link.ts). */
+  private async assertDocFree(dto: { invoiceId?: string; dealId?: string }, me: { id: number | null; ours: boolean; hasTrip: boolean }) {
+    const select = { no: true, ...HOLDERS } as const;
+    const doc = dto.invoiceId
+      ? await this.prisma.invoice.findUnique({ where: { uid: dto.invoiceId }, select })
+      : dto.dealId ? await this.prisma.deal.findUnique({ where: { uid: dto.dealId }, select }) : null;
+    const by = doc && takenForManifest(doc, me);
+    if (by) throw new BadRequestException(`${dto.invoiceId ? 'الفاتورة' : 'عملية البيع الخارجي'} رقم ${doc.no} مربوطة بالفعل: ${by}. فك الربط هناك أولاً`);
+  }
+
+  /** مستندات العميل المربوطة بعربية أو رحلة أخرى، ومكان ربطها — قوائم الاختيار تعطّلها. */
+  async linkedDocs(clientName: string, manifestUid?: string) {
+    const name = clientName?.trim();
+    if (!name) return [];
+    const cur = manifestUid
+      ? await this.prisma.manifest.findUnique({ where: { uid: manifestUid }, select: { id: true, vehicleSource: true, _count: { select: { driverTrips: true } } } })
+      : null;
+    const me = { id: cur?.id ?? null, ours: (cur?.vehicleSource ?? 'OURS') === 'OURS', hasTrip: !!cur?._count.driverTrips };
+    const linked = { OR: [{ manifests: { some: {} } }, { driverTrip: { isNot: null } }] };
+    const select = { uid: true, ...HOLDERS } as const;
+    const [invoices, deals] = await Promise.all([
+      this.prisma.invoice.findMany({ where: { party: { name }, ...linked }, select }),
+      this.prisma.deal.findMany({ where: { client: { name }, ...linked }, select }),
+    ]);
+    return [
+      ...invoices.map((d) => ({ docId: d.uid, type: 'invoice' as const, by: takenForManifest(d, me) })),
+      ...deals.map((d) => ({ docId: d.uid, type: 'deal' as const, by: takenForManifest(d, me) })),
+    ].filter((d) => d.by);
+  }
+
   /**
    * تغيير العميل أو المستند: المستند المربوط لازم يكون لنفس عميل الكشف، وإلا العربية
    * هتتحسب على فاتورة عميل وحسابها على عميل تاني.

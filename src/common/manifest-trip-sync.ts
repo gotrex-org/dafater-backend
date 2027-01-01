@@ -1,4 +1,5 @@
 import { PrismaService } from '../prisma/prisma.service';
+import { docHolders, hasDoc, sameDoc, takenForManifest } from './doc-link';
 import { syncDocCosts, syncManifestCosts } from './manifest-costs';
 
 type Doc = { invoiceId: number | null; dealId: number | null };
@@ -47,6 +48,17 @@ export async function syncManifestTrips(prisma: PrismaService, manifestId: numbe
   await prisma.driverTrip.update({ where: { id: target.id }, data: { invoiceId: m.invoiceId, dealId: m.dealId } });
 }
 
+/**
+ * رحلة وكشف لسه متربطين ببعض: المستند اللي على واحد منهم بيوصل للتاني. لو على كل واحد مستند
+ * مختلف ما ينفعش يتربطوا (pairable) فمحدش بياخد مستند التاني بالغلط.
+ */
+export async function syncPairDocs(prisma: PrismaService, manifestId: number, tripId: number) {
+  await syncManifestTrips(prisma, manifestId);
+  await syncTripDocToManifest(prisma, tripId);
+}
+
+const pairable = (a: Doc, b: Doc) => !hasDoc(a) || !hasDoc(b) || sameDoc(a, b);
+
 const MAX_DAYS = 60;
 const norm = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, '').trim();
 const days = (a: Date, b: Date) => Math.abs(a.getTime() - b.getTime()) / 86_400_000;
@@ -86,14 +98,14 @@ export async function autoPairManifest(prisma: PrismaService, manifestId: number
   if (!m.clientName.trim()) return;
   const trips = await prisma.driverTrip.findMany({
     where: { manifestId: null, clientName: m.clientName.trim() },
-    select: { id: true, departureDate: true, vehicleNo: true, driverName: true },
+    select: { id: true, departureDate: true, vehicleNo: true, driverName: true, invoiceId: true, dealId: true },
   });
   const best = trips
-    .filter((t) => sameVehicle(t, m) && days(t.departureDate, m.date) <= MAX_DAYS)
+    .filter((t) => pairable(t, m) && sameVehicle(t, m) && days(t.departureDate, m.date) <= MAX_DAYS)
     .sort((a, b) => days(a.departureDate, m.date) - days(b.departureDate, m.date))[0];
   if (!best) return;
   await prisma.driverTrip.update({ where: { id: best.id }, data: { manifestId: m.id } });
-  await syncManifestTrips(prisma, m.id);
+  await syncPairDocs(prisma, m.id, best.id);
   await copyTripToManifest(prisma, best.id);
 }
 
@@ -119,14 +131,14 @@ export async function autoPairTrip(prisma: PrismaService, tripId: number) {
   if (!t.clientName.trim()) return;
   const manifests = await prisma.manifest.findMany({
     where: { vehicleSource: 'OURS', clientName: t.clientName.trim(), driverTrips: { none: {} } },
-    select: { id: true, date: true, vehicleNo: true, driverName: true },
+    select: { id: true, date: true, vehicleNo: true, driverName: true, invoiceId: true, dealId: true },
   });
   const best = manifests
-    .filter((m) => sameVehicle(m, t) && days(m.date, t.departureDate) <= MAX_DAYS)
+    .filter((m) => pairable(m, t) && sameVehicle(m, t) && days(m.date, t.departureDate) <= MAX_DAYS)
     .sort((a, b) => days(a.date, t.departureDate) - days(b.date, t.departureDate))[0];
   if (!best) return;
   await prisma.driverTrip.update({ where: { id: t.id }, data: { manifestId: best.id } });
-  await syncManifestTrips(prisma, best.id);
+  await syncPairDocs(prisma, best.id, t.id);
   await copyTripToManifest(prisma, t.id);
 }
 
@@ -191,7 +203,7 @@ export async function syncTripDocToManifest(prisma: PrismaService, tripId: numbe
   const t = await prisma.driverTrip.findUnique({ where: { id: tripId }, select: { id: true, manifestId: true, invoiceId: true, dealId: true } });
   if (!t) return;
   if (t.manifestId == null) { await autoPairTrip(prisma, t.id); return; }
-  const m = await prisma.manifest.findUnique({ where: { id: t.manifestId }, select: { invoiceId: true, dealId: true, vehicleSource: true } });
+  const m = await prisma.manifest.findUnique({ where: { id: t.manifestId }, select: { invoiceId: true, dealId: true, clientName: true, vehicleSource: true } });
   if (!m || m.vehicleSource !== 'OURS') return;
   const onPrev = !!prev && (
     (prev.invoiceId != null && m.invoiceId === prev.invoiceId) || (prev.dealId != null && m.dealId === prev.dealId)
@@ -200,13 +212,19 @@ export async function syncTripDocToManifest(prisma: PrismaService, tripId: numbe
   if (t.invoiceId == null && t.dealId == null) {
     if (onPrev) {
       await prisma.manifest.update({ where: { id: t.manifestId }, data: { invoiceId: null, dealId: null } });
+      await propagateManifestEdit(prisma, t.manifestId, m);
       await syncManifestCosts(prisma, t.manifestId);
       await syncDocCosts(prisma, m);
     }
     return;
   }
-  if (mEmpty || onPrev) {
+  if ((mEmpty || onPrev) && !sameDoc(m, t)) {
+    // المستند على كشف تاني: يفضل هناك، مرة واحدة بس
+    const h = await docHolders(prisma, t);
+    if (!h || takenForManifest(h, { id: t.manifestId, ours: true, hasTrip: true })) return;
     await prisma.manifest.update({ where: { id: t.manifestId }, data: { invoiceId: t.invoiceId, dealId: t.dealId } });
+    // بنود الشحن والمصاريف بتمشي ورا المستند، زي ما لو الربط من كشف العربية
+    await propagateManifestEdit(prisma, t.manifestId, m);
     await syncManifestCosts(prisma, t.manifestId);
     if (!mEmpty) await syncDocCosts(prisma, m);
   }

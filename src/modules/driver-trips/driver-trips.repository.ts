@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { HOLDERS } from '../../common/doc-link';
 import { deleteTransactionAndEffects } from '../../common/transaction-cascade';
 
 // بنود الخدمات (ناولون/تحميل/شفتنة…) على الفاتورة المربوطة — دي اللي بتتحصّل من
@@ -82,11 +83,11 @@ export class DriverTripsRepository {
   }
 
   findInvoiceByUid(uid: string) {
-    return this.prisma.invoice.findUnique({ where: { uid }, include: { driverTrip: { select: { uid: true } } } });
+    return this.prisma.invoice.findUnique({ where: { uid }, include: HOLDERS });
   }
 
   findDealByUid(uid: string) {
-    return this.prisma.deal.findUnique({ where: { uid }, include: { driverTrip: { select: { uid: true } } } });
+    return this.prisma.deal.findUnique({ where: { uid }, include: HOLDERS });
   }
 
   // عمليات البيع الخارجي لنفس العميل اللي عليها بند شحن ولسه متربطتش برحلة تانية.
@@ -100,7 +101,7 @@ export class DriverTripsRepository {
           ...(currentDealId ? [{ id: currentDealId }] : []),
         ],
       },
-      select: { uid: true, no: true, date: true, charges: invoiceCharges },
+      select: { uid: true, no: true, date: true, charges: invoiceCharges, ...HOLDERS },
       orderBy: { date: 'desc' },
       take: 50,
     });
@@ -120,7 +121,7 @@ export class DriverTripsRepository {
           ...(currentInvoiceId ? [{ id: currentInvoiceId }] : []),
         ],
       },
-      select: { uid: true, no: true, date: true, items: invoiceServiceItems, charges: invoiceCharges },
+      select: { uid: true, no: true, date: true, items: invoiceServiceItems, charges: invoiceCharges, ...HOLDERS },
       orderBy: { date: 'desc' },
       take: 50,
     });

@@ -29,6 +29,12 @@ export class ManifestsController {
     return this.service.peekNextNo(clientName);
   }
 
+  // فواتير العميل المربوطة بعربية أو رحلة أخرى: لا تُربط مرة ثانية.
+  @Get('linked-docs')
+  linkedDocs(@Query('clientName') clientName: string, @Query('manifestId') manifestId?: string) {
+    return this.service.linkedDocs(clientName, manifestId);
+  }
+
   // صفحة «الشحن»: جدول العربيات في فترة، ولكل عربية ناولون وجمرك وتحميل وشفتنة وتطريد ومصاريف.
   @Get('shipping-grid')
   @Permissions('shipping')
