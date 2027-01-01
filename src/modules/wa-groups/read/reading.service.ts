@@ -2,7 +2,8 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import type { Prisma, WaGroup } from '@prisma/client';
 import { localDayOf, localDayRange } from '../../../common/local-day';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { ClaudeReader, canSee, readerProblem, type GroupContext, type ReadMessage } from './reader';
+import { cleanNo, paperDay, totalProblem } from './paper';
+import { ClaudeReader, canSee, readerProblem, type GroupContext, type ReadMessage, type ReadResult } from './reader';
 import { applyRules, describe, type Movement, type ProductRef, type RuleData } from './rules';
 
 const BATCH = 20;
@@ -11,6 +12,8 @@ const FILE_BYTES = 5 * 1024 * 1024;
 const CONTEXT = 8;
 const MAX_TRIES = 4;
 const RETRY_MS = 10 * 60_000;
+/** لم تُقرأ، ولم يراجعها المستخدم */
+export const WAITING = { revoked: false, corrected: false } satisfies Prisma.WaGroupMessageWhereInput;
 
 /** ما لا يحتاج النموذج: إما سؤال للمستخدم أو ليست بضاعة. null = يُقرأ. */
 export function withoutReader(m: { type: string; text: string | null; typed: string | null; mediaMime: string | null; mediaError: string | null; size: number }): { question: string | null } | null {
@@ -59,75 +62,107 @@ export class ReadingService implements OnModuleInit, OnModuleDestroy {
     return (await this.prisma.waRule.findMany({ where: { groupId }, orderBy: { id: 'asc' } })).map((r) => r.data as unknown as RuleData);
   }
 
-  private async group(g: WaGroup, warehouse: string | null) {
-    const context: GroupContext = { name: g.name, warehouse, instructions: g.instructions, rules: await this.rules(g.id), products: await this.products() };
-    const days = new Set<string>();
-    const tried: number[] = [];
+  async context(g: WaGroup, warehouse: string | null): Promise<GroupContext> {
+    return { name: g.name, warehouse, instructions: g.instructions, rules: await this.rules(g.id), products: await this.products() };
+  }
+
+  /** الرسائل التالية للقراءة. ما لا يُقرأ (صوت، ملف غير متاح) يُكتب سؤاله للمستخدم ويُتخطى. */
+  async next(groupId: number, o: { tried?: number[]; take: number; bytes: number; each?: number; retry?: boolean; pdf: boolean }) {
+    const tried = [...(o.tried ?? [])];
     for (;;) {
       const rows = await this.prisma.waGroupMessage.findMany({
-        where: { groupId: g.id, revoked: false, corrected: false, id: { notIn: tried }, OR: [{ readStatus: 'PENDING' }, { readStatus: 'FAILED', attempts: { lt: MAX_TRIES } }] },
-        orderBy: [{ sentAt: 'asc' }, { id: 'asc' }], take: BATCH, include: { file: { select: { size: true } } },
+        where: { groupId, ...WAITING, id: { notIn: tried }, OR: [{ readStatus: 'PENDING' }, { readStatus: 'FAILED', ...(o.retry ? {} : { attempts: { lt: MAX_TRIES } }) }] },
+        orderBy: [{ sentAt: 'asc' }, { id: 'asc' }], take: o.take, include: { file: { select: { size: true } } },
       });
-      if (!rows.length) break;
-      const batch: typeof rows = [];
+      if (!rows.length) return [];
+      const batch: number[] = [];
       let bytes = 0;
       for (const m of rows) {
         const size = m.file?.size ?? 0;
-        const skip = withoutReader({ ...m, size });
+        const skip = withoutReader({ ...m, size }) ?? (!o.pdf && m.mediaMime === 'application/pdf' && !m.text && !m.typed ? { question: 'ملف PDF. افتحه واكتب ما فيه' } : null);
         if (skip) {
           tried.push(m.id);
           await this.prisma.waGroupMessage.update({ where: { id: m.id }, data: { readStatus: skip.question ? 'UNCLEAR' : 'READ', question: skip.question, goods: !!skip.question } });
           continue;
         }
-        const seen = canSee(m.mediaMime) && size <= FILE_BYTES ? size : 0;
-        if (batch.length && bytes + seen > BATCH_BYTES) break;
+        const seen = canSee(m.mediaMime) && size <= FILE_BYTES ? Math.min(size, o.each ?? size) : 0; // each: حجمها بعد التصغير
+        if (batch.length && bytes + seen > o.bytes) break;
         bytes += seen;
-        batch.push(m);
+        batch.push(m.id);
       }
-      if (!batch.length) continue;
-      if (!this.configured) break;
-      tried.push(...batch.map((m) => m.id));
-      if (await this.batch(context, g.id, batch.map((m) => m.id))) batch.forEach((m) => days.add(localDayOf(m.sentAt)));
-      else break; // نفس العطل غالباً سيتكرر الآن، والمؤقت يعيد المحاولة
+      if (batch.length) return batch;
     }
-    for (const day of days) await this.digest(context, g.id, day);
   }
 
-  private async batch(context: GroupContext, groupId: number, ids: number[]): Promise<boolean> {
+  /** الرسائل المطلوبة بملفاتها، وما قبلها للسياق. */
+  async load(groupId: number, ids: number[]) {
     const rows = await this.prisma.waGroupMessage.findMany({ where: { id: { in: ids } }, orderBy: [{ sentAt: 'asc' }, { id: 'asc' }], include: { file: true } });
     const before = await this.prisma.waGroupMessage.findMany({
       where: { groupId, revoked: false, id: { notIn: ids }, sentAt: { lte: rows[0].sentAt } }, orderBy: [{ sentAt: 'desc' }, { id: 'desc' }], take: CONTEXT,
     });
-    const shape = (m: Omit<(typeof rows)[number], 'file'>): ReadMessage => ({
+    const shape = (m: (typeof before)[number]): ReadMessage => ({
       ref: `m${m.id}`, sender: m.senderName ?? 'غير معروف', at: m.sentAt.toLocaleString('sv-SE', { timeZone: 'Africa/Cairo' }).slice(0, 16),
       text: [m.text, m.typed].filter(Boolean).join('\n') || (m.type === 'text' ? null : `(${m.type})`),
     });
-    let results;
+    const list = rows.map((m): ReadMessage => ({ ...shape(m), ...(m.file && canSee(m.mediaMime) && m.file.size <= FILE_BYTES ? { file: { mime: m.mediaMime!, data: m.file.data } } : {}) }));
+    return { rows, before: before.reverse().map(shape), list };
+  }
+
+  private async group(g: WaGroup, warehouse: string | null) {
+    const context = await this.context(g, warehouse);
+    const days = new Set<string>();
+    const tried: number[] = [];
+    for (;;) {
+      const ids = await this.next(g.id, { tried, take: BATCH, bytes: BATCH_BYTES, pdf: true });
+      if (!ids.length || !this.configured) break;
+      tried.push(...ids);
+      const read = await this.batch(context, g.id, ids);
+      if (!read) break; // نفس العطل غالباً سيتكرر الآن، والمؤقت يعيد المحاولة
+      read.forEach((d) => days.add(d));
+    }
+    for (const day of days) await this.digest(context, g.id, day);
+  }
+
+  /** يرجع أيام ما قُرئ، أو null لو تعذرت القراءة. */
+  private async batch(context: GroupContext, groupId: number, ids: number[]): Promise<string[] | null> {
+    const { rows, before, list } = await this.load(groupId, ids);
+    let results: ReadResult[];
     try {
-      results = await this.reader.read(context, before.reverse().map(shape), rows.map((m) => ({
-        ...shape(m), ...(m.file && canSee(m.mediaMime) && m.file.size <= FILE_BYTES ? { file: { mime: m.mediaMime!, data: m.file.data } } : {}),
-      })));
+      results = await this.reader.read(context, before, list);
       this.lastError = null;
     } catch (e: any) {
       this.lastError = readerProblem(e);
       this.logger.error(`القراءة: ${e?.message}`);
       await this.prisma.waGroupMessage.updateMany({ where: { id: { in: ids } }, data: { readStatus: 'FAILED', attempts: { increment: 1 } } });
-      return false;
+      return null;
     }
+    const missing = await this.apply(context, rows, results);
+    if (missing.length) await this.prisma.waGroupMessage.updateMany({ where: { id: { in: missing } }, data: { readStatus: 'FAILED', attempts: { increment: 1 } } });
+    return rows.map((m) => localDayOf(m.sentAt));
+  }
+
+  /** يطبق القواعد على القراءة ويحفظها. يرجع ما لم تصل له نتيجة. */
+  async apply(context: GroupContext, rows: { id: number; sentAt: Date }[], results: ReadResult[]): Promise<number[]> {
+    const missing: number[] = [];
     for (const m of rows) {
       const r = results.find((x) => x.ref.replace(/[[\]\s]/g, '') === `m${m.id}`);
-      if (!r) { await this.prisma.waGroupMessage.update({ where: { id: m.id }, data: { readStatus: 'FAILED', attempts: { increment: 1 } } }); continue; }
+      if (!r) { missing.push(m.id); continue; }
       const good = r.movements.filter((x) => x.item.trim() && Number.isFinite(x.qty) && x.qty > 0);
-      const question = r.unclear?.trim() || (good.length < r.movements.length ? 'الكمية غير واضحة. اكتبها' : null);
+      const price = (x: (typeof good)[number]) => (x.price !== null && Number.isFinite(x.price) && x.price > 0 ? x.price : null);
+      const total = r.doc_total !== null && Number.isFinite(r.doc_total) && r.doc_total > 0 ? r.doc_total : null;
+      const question = r.unclear?.trim() || (good.length < r.movements.length ? 'الكمية غير واضحة. اكتبها' : null) || totalProblem(good.map((x) => ({ qty: x.qty, price: price(x) })), total);
       await this.write(m.id, good.map((x) => {
         const guess = context.products.find((p) => `p${p.id}` === x.product?.trim())?.id ?? null;
         return {
           guessId: guess,
-          ...applyRules({ direction: x.direction, rawItem: x.item.trim(), rawQty: x.qty, rawUnit: x.unit?.trim() || null, vehicleNo: x.vehicle?.trim() || null, partyName: x.party?.trim() || null, productId: guess }, context.rules, context.products),
+          ...applyRules({ direction: x.direction, rawItem: x.item.trim(), rawQty: x.qty, rawUnit: x.unit?.trim() || null, rawPrice: price(x), vehicleNo: x.vehicle?.trim() || null, partyName: x.party?.trim() || null, productId: guess }, context.rules, context.products),
         };
-      }), { goods: r.goods || !!good.length, readStatus: question ? 'UNCLEAR' : 'READ', question });
+      }), {
+        goods: r.goods || !!good.length, readStatus: question ? 'UNCLEAR' : 'READ', question,
+        docNo: cleanNo(r.doc_no), docDate: paperDay(r.doc_date, localDayOf(m.sentAt)), docTotal: total,
+      });
     }
-    return true;
+    return missing;
   }
 
   /** لا يمس رسالة عدّلها المستخدم أو سجّلها أثناء القراءة. */

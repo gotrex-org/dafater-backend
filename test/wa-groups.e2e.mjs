@@ -1,6 +1,7 @@
 // جروبات واتساب من طرف لطرف على قاعدة بيانات تجريبية، بواتساب وهمي وخدمة قراءة وهمية (يكتب بيانات — لا يُشغَّل على الموقع).
 // DATABASE_URL=… JWT_SECRET=… OWNER=user:pass npm run build && node test/wa-groups.e2e.mjs
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
@@ -17,8 +18,8 @@ const fake = createServer((req, res) => {
     seen.reads.push(b);
     const messages = parts.filter((p) => p.type === 'text' && p.text.startsWith('[m')).map((p) => {
       const [, ref, text] = /^\[(m\d+)\] [^:]*:\d\d · [^:]*: ([\s\S]*)$/.exec(p.text);
-      const mv = [...text.matchAll(/(نزل|اترفع) (\d+) (بلتة|كرتونة|شيكارة) (\S+)/g)].map((x) => ({ direction: x[1] === 'نزل' ? 'IN' : 'OUT', qty: +x[2], unit: x[3], item: x[4], product: null, vehicle: /عربية (\d+)/.exec(text)?.[1] ?? null, party: null }));
-      return { ref, goods: !!mv.length || text.includes('؟'), unclear: text.includes('؟') ? 'كام؟' : null, movements: mv };
+      const mv = [...text.matchAll(/(نزل|اترفع) (\d+) (بلتة|كرتونة|شيكارة) (\S+)/g)].map((x) => ({ direction: x[1] === 'نزل' ? 'IN' : 'OUT', qty: +x[2], unit: x[3], item: x[4], price: null, product: null, vehicle: /عربية (\d+)/.exec(text)?.[1] ?? null, party: null }));
+      return { ref, goods: !!mv.length || text.includes('؟'), unclear: text.includes('؟') ? 'كام؟' : null, doc_no: null, doc_date: null, doc_total: null, movements: mv };
     });
     json({ messages });
   });
@@ -249,5 +250,74 @@ try {
   forgets = 0; await good('/wa-groups/link', { method: 'DELETE' });
   assert.deepEqual([forgets, (await good('/wa-groups/link')).linked], [1, false]);
   ok('إلغاء الربط والفصل من دفاتر يمسحان الجلسة');
+
+  // ---- القراءة من Claude المربوط بدفاتر، بدون مفتاح
+  delete process.env.ANTHROPIC_API_KEY;
+  const reads = seen.reads.length;
+  const claude = await db.user.create({ data: { name: 'مازن عامر', username: `mazen2-${Date.now()}`, pinHash: 'x', views: ['ledger'] } });
+  const token = 'e2e-token'; const sha = (v) => createHash('sha256').update(v).digest('hex'); const later = new Date(Date.now() + 3600_000);
+  await db.mcpGrant.create({ data: { userId: claude.id, clientId: 'c', tokenVersion: claude.tokenVersion, accessHash: sha(token), accessExpiresAt: later, refreshHash: sha('r'), refreshExpiresAt: later } });
+  const rpc = async (method, params = {}) => {
+    const r = await fetch(`${API}/api/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+    return (await r.json()).result;
+  };
+  const use = async (name, args = {}) => { const r = await rpc('tools/call', { name, arguments: args }); return r.isError ? { error: r.content[0].text } : r.content; };
+  const json = async (...a) => { const r = await use(...a); return r.error ? r : JSON.parse(r[0].text); };
+  const tools = async () => (await rpc('tools/list')).tools.map((t) => t.name).filter((t) => t.includes('group'));
+  assert.deepEqual(await tools(), []);
+  await db.user.update({ where: { id: claude.id }, data: { views: ['whatsapp'] } });
+  assert.equal((await tools()).length, 5);
+  ok('أدوات الجروبات لمن له صلاحية واتساب فقط');
+
+  await good(`/wa-groups/groups/${g}`, { method: 'PATCH', body: { recordIn: 'PURCHASE' } });
+  const sharp = require('sharp');
+  const photo = await sharp({ create: { width: 1800, height: 1800, channels: 3, background: 'white', noise: { type: 'gaussian', mean: 128, sigma: 40 } } }).jpeg({ quality: 85 }).toBuffer();
+  const image = { type: 'image', file: { data: photo, mime: 'image/jpeg' } };
+  await db.waLink.update({ where: { id: 1 }, data: { linked: true } });
+  await sync([msg(null, { id: 'N1', more: image }), msg(null, { id: 'N2', more: { type: 'image', file: { data: await sharp({ create: { width: 900, height: 900, channels: 3, background: 'white' } }).jpeg().toBuffer(), mime: 'image/jpeg' } } }), msg('صباح الخير', { id: 'N3' }), msg(null, { id: 'N4', more: { type: 'document', file: { data: Buffer.from('%PDF'), mime: 'application/pdf' } } })]);
+  assert.equal(seen.reads.length, reads);
+  assert.equal((await good('/wa-groups/link')).waiting, 4);
+  const first = await json('get_group_reading_guide');
+  assert.deepEqual([first.groups.length, first.groups[0].unread], [1, 4]);
+  assert.ok(first.guide.includes('سيد هو أمين المخزن') && first.guide.includes(`p${oil.id}: ${oil.name}`));
+  const got = await use('get_unread_group_messages', { groupId: g });
+  const size = JSON.stringify(got).length;
+  assert.ok(got.filter((c) => c.type === 'image').length === 2 && size < 1_000_000, String(size));
+  const ref = async (w) => `m${(await db.waGroupMessage.findFirst({ where: { waId: w } })).id}`;
+  const paper = (o = {}) => ({ goods: true, doc_no: '١٧٤٧', doc_date: day, doc_total: 62_500, movements: [{ direction: 'IN', item: oil.name, qty: 100, unit: 'ك', price: 525, product: `p${oil.id}`, party: 'الصحابة' }, { direction: 'IN', item: 'صنف جديد', qty: 20, price: 500, party: 'الصحابة' }], ...o });
+  const saved = await json('save_group_readings', { groupId: g, messages: [{ ref: await ref('N1'), ...paper() }, { ref: await ref('N2'), ...paper({ doc_total: 99_000 }) }, { ref: await ref('N3'), goods: false, movements: [] }, { ref: 'm999999', goods: false, movements: [] }] });
+  assert.deepEqual([saved.saved, saved.skipped, saved.needsReview.length, saved.unreadLeft], [3, 1, 1, 0]);
+  assert.match(saved.needsReview[0].question, /62,500.*99,000/);
+  assert.match((await json('get_unread_group_messages', { groupId: g })).note, /لا توجد/);
+  assert.match((await db.waGroupMessage.findFirst({ where: { waId: 'N4' } })).question, /PDF/);
+  assert.ok((await json('save_group_readings', { groupId: g, messages: [{ ref: await ref('N1'), goods: false, movements: [] }] })).error);
+  const one = async (w) => good(`/wa-groups/messages/${(await db.waGroupMessage.findFirst({ where: { waId: w } })).uid}`);
+  let N1 = await one('N1'); let N2 = await one('N2');
+  assert.deepEqual([N1.readStatus, N1.docNo, N1.docDate, N1.docTotal, N1.movements[0].price, N1.movements[0].product.id, N1.movements[1].product], ['READ', '1747', day, 62_500, 525, oil.uid, null]);
+  assert.deepEqual([N2.readStatus, N2.sameDoc], ['UNCLEAR', null]);
+  ok('Claude يأخذ الرسائل بصور مصغرة ويحفظ الإذن بأسعاره، وفرق الإجمالي يحتاج مراجعة');
+
+  const openNow = async () => (await good(`/wa-groups/groups/${g}/messages?show=open`)).data.map((x) => x.id);
+  assert.ok((await openNow()).includes(N1.id));
+  const count = (await good('/wa-groups/groups')).find((x) => x.id === g).open;
+  const supplier = await db.party.findFirst({ where: { role: 'SUPPLIER' } });
+  const inv = await db.invoice.findFirst({ where: { kind: 'PURCHASE' } }) ?? await db.invoice.create({ data: { kind: 'PURCHASE', no: 'E2E', date: new Date(day), partyId: supplier.id, warehouseId: wh.id } });
+  await good(`/wa-groups/messages/${N1.id}/record`, { method: 'POST', body: { direction: 'IN', type: 'PURCHASE', uids: [inv.uid] } });
+  assert.ok(!(await openNow()).includes(N1.id));
+  assert.equal((await good('/wa-groups/groups')).find((x) => x.id === g).open, count - 1);
+  assert.ok((await one('N2')).sameDoc);
+  await good(`/wa-groups/messages/${N2.id}/reading`, { method: 'PUT', body: { docNo: '1748', docTotal: 52_500, movements: [{ was: 0, direction: 'IN', productId: oil.uid, item: oil.name, qty: 100, unit: 'ك', price: 525, partyName: 'الصحابة' }], learn: [] } });
+  N2 = await one('N2');
+  assert.deepEqual([N2.readStatus, N2.docNo, N2.docDate, N2.docTotal, N2.sameDoc, N2.movements[0].price], ['READ', '1748', day, 52_500, null, 525]);
+  ok('«لم تُسجل» والتنبيه على رقم إذن مسجل، وتعديل السعر ورقم الإذن');
+
+  assert.equal((await json('save_group_day_summary', { groupId: g, day, text: 'نزل 100 زيت من الصحابة' })).saved, true);
+  const gs = await json('get_group_summary', { groupId: g, from: day, to: day });
+  const all = JSON.stringify(gs);
+  assert.ok(all.includes('نزل 100 زيت من الصحابة') && !/profit|cost|ربح/i.test(all));
+  const again = await good(`/wa-groups/groups/${g}/reread`, { method: 'POST' });
+  assert.ok(again.count > 0);
+  assert.equal((await one('N2')).docNo, '1748');
+  ok('ملخص اليوم من Claude، وإعادة القراءة تعيد الرسائل للانتظار بدون ما راجعه المستخدم');
   console.log(`\n${n} اختبار نجح`);
 } catch (e) { console.error(e); process.exitCode = 1; } finally { await app.close(); fake.close(); process.exit(); }

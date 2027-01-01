@@ -24,7 +24,7 @@ export class PeriodDto {
 }
 
 export class GroupMessagesDto {
-  @IsOptional() @IsIn(['goods', 'unclear']) show?: 'goods' | 'unclear';
+  @IsOptional() @IsIn(['goods', 'unclear', 'open']) show?: 'goods' | 'unclear' | 'open';
   @IsOptional() @IsString() before?: string;
 }
 
@@ -36,6 +36,7 @@ export class MovementDto {
   @IsString() @IsNotEmpty({ message: 'اكتب الصنف' }) @MaxLength(200) item: string;
   @IsNumber({}, { message: 'اكتب الكمية' }) @IsPositive({ message: 'الكمية يجب أن تكون أكبر من صفر' }) qty: number;
   @IsOptional() @IsString() @MaxLength(40) unit?: string | null;
+  @IsOptional() @IsNumber({}, { message: 'السعر غير صحيح' }) @Min(0, { message: 'السعر غير صحيح' }) price?: number | null;
   @IsOptional() @IsString() @MaxLength(60) vehicleNo?: string | null;
   @IsOptional() @IsString() @MaxLength(120) partyName?: string | null;
 }
@@ -43,6 +44,9 @@ export class MovementDto {
 export class ReadingDto {
   @IsArray() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => MovementDto) movements: MovementDto[];
   @IsOptional() @IsString() @MaxLength(2000) typed?: string;
+  @IsOptional() @IsString() @MaxLength(40) docNo?: string | null;
+  @IsOptional() @Matches(DAY, { message: 'تاريخ الإذن غير صحيح' }) docDate?: string | null;
+  @IsOptional() @IsNumber({}, { message: 'إجمالي الورقة غير صحيح' }) @Min(0, { message: 'إجمالي الورقة غير صحيح' }) docTotal?: number | null;
 }
 
 export class SaveReadingDto extends ReadingDto {

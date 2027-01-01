@@ -2022,6 +2022,11 @@ model WaGroupMessage {
   attempts   Int          @default(0)
   corrected  Boolean      @default(false) // راجعها المستخدم، فلا تُعاد قراءتها
 
+  // من إذن التسليم أو الفاتورة المصورة
+  docNo    String?
+  docDate  String?
+  docTotal Float?
+
   mediaMime  String?
   mediaName  String?
   mediaError String?
@@ -2057,12 +2062,14 @@ model WaMovement {
   rawItem    String
   rawQty     Float
   rawUnit    String?
+  rawPrice   Float? // سعر الوحدة المكتوبة
   guessId    Int? // الصنف الذي اختاره النموذج قبل تطبيق القواعد
   product    Product?       @relation(fields: [productId], references: [id], onDelete: SetNull)
   productId  Int?
   item       String
   qty        Float
   unit       String?
+  price      Float?
   vehicleNo  String?
   partyName  String?
   recordType WaRecordType?

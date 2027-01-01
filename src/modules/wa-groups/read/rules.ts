@@ -2,8 +2,8 @@ import { norm, round3 } from '../text';
 
 export type Direction = 'IN' | 'OUT';
 export interface ProductRef { id: number; name: string; unit: string | null }
-export interface RawMovement { direction: Direction; rawItem: string; rawQty: number; rawUnit: string | null; vehicleNo: string | null; partyName: string | null }
-export interface Movement extends RawMovement { productId: number | null; item: string; qty: number; unit: string | null }
+export interface RawMovement { direction: Direction; rawItem: string; rawQty: number; rawUnit: string | null; rawPrice?: number | null; vehicleNo: string | null; partyName: string | null }
+export interface Movement extends RawMovement { rawPrice: number | null; productId: number | null; item: string; qty: number; unit: string | null; price: number | null }
 
 export interface ItemRule { kind: 'ITEM'; from: string; productId: number; productName: string }
 export interface UnitRule { kind: 'UNIT'; productId: number | null; item: string; from: string; factor: number; to: string }
@@ -24,16 +24,18 @@ export function applyRules(raw: RawMovement & { productId?: number | null }, rul
   const units = rules.filter((r): r is UnitRule => r.kind === 'UNIT' && !!raw.rawUnit && norm(r.from) === norm(raw.rawUnit));
   // وحدة هذا الصنف أولاً، فبلتة الزيت غير بلتة الأرز
   const unit = units.find((r) => (r.productId ? r.productId === product?.id : norm(r.item) === norm(raw.rawItem)));
+  const rawPrice = raw.rawPrice ?? null;
   return {
-    direction: raw.direction, rawItem: raw.rawItem, rawQty: raw.rawQty, rawUnit: raw.rawUnit, vehicleNo: raw.vehicleNo, partyName: raw.partyName,
+    direction: raw.direction, rawItem: raw.rawItem, rawQty: raw.rawQty, rawUnit: raw.rawUnit, rawPrice, vehicleNo: raw.vehicleNo, partyName: raw.partyName,
     productId: product?.id ?? null,
     item: product?.name ?? raw.rawItem,
     qty: round3(unit ? raw.rawQty * unit.factor : raw.rawQty),
     unit: unit ? unit.to : raw.rawUnit ?? product?.unit ?? null,
+    price: rawPrice !== null && unit ? Math.round((rawPrice / unit.factor) * 10_000) / 10_000 : rawPrice, // القيمة نفسها بالوحدة الجديدة
   };
 }
 
-export interface Edited { direction: Direction; productId: number | null; item: string; qty: number; unit: string | null; vehicleNo?: string | null; partyName?: string | null }
+export interface Edited { direction: Direction; productId: number | null; item: string; qty: number; unit: string | null; price?: number | null; vehicleNo?: string | null; partyName?: string | null }
 
 export const describe = (list: Pick<Edited, 'direction' | 'item' | 'qty' | 'unit'>[]) =>
   list.length ? list.map((m) => `${DIR[m.direction]} ${num(m.qty)} ${m.unit ? `${m.unit} ` : ''}${m.item}`).join('، ') : 'ليست بضاعة';

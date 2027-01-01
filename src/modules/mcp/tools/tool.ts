@@ -18,15 +18,21 @@ export interface McpTool<S extends z.ZodRawShape = any> {
   views?: string[];
   also?: string;
   primary?: boolean;
+  /** صلاحية يعطيها المالك بالاسم، ولا يمر بها المدير (نفس WhatsAppGuard) */
+  granted?: string;
   /** يجهّز حركة، فليس قراءة فقط */
   prepares?: boolean;
   run(args: z.objectOutputType<S, z.ZodTypeAny>, user: SessionUser): Promise<unknown>;
 }
 
+/** نتيجة فيها صور. غيرها يرجع JSON. */
+export class Parts { constructor(readonly list: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]) {} }
+
 export const tool = <S extends z.ZodRawShape>(t: McpTool<S>): McpTool => t as McpTool;
 
-export function canUse(t: Pick<McpTool, 'views' | 'also' | 'primary'>, user: SessionUser): boolean {
+export function canUse(t: Pick<McpTool, 'views' | 'also' | 'primary' | 'granted'>, user: SessionUser): boolean {
   if (t.primary) return user.isPrimary;
+  if (t.granted) return user.isPrimary || user.views.includes(t.granted);
   if (user.admin) return true;
   const has = (v: string) => user.views.includes(v);
   return (t.views ?? []).some(has) && (!t.also || has(t.also));

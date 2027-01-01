@@ -41,6 +41,9 @@ test('الأداة تظهر بصلاحية شاشتها', () => {
   assert.equal(canUse({ primary: true }, user({ admin: true })), false); // التقارير للمالك، والمدير لا يراها
   assert.equal(canUse({ primary: true }, user({ isPrimary: true })), true);
   assert.equal(canUse({}, user({ views: ['entry'] })), false);
+  assert.equal(canUse({ granted: 'whatsapp' }, user({ admin: true })), false); // واتساب بإذن المالك بالاسم
+  assert.equal(canUse({ granted: 'whatsapp' }, user({ views: ['whatsapp'] })), true);
+  assert.equal(canUse({ granted: 'whatsapp' }, user({ isPrimary: true })), true);
 });
 test('تسجيل كل نوع بصلاحيته الفرعية', () => {
   assert.equal(mayPost(EntryType.COLLECT, user({ views: ['entry'] })), false);

@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { ReadingService } from '../read/reading.service';
+import { cleanNo } from '../read/paper';
 import { applyRules, suggestRules, type Edited, type Rule } from '../read/rules';
 import { norm } from '../text';
 import type { ReadingDto, RecordDto, SaveReadingDto } from './dto';
@@ -27,7 +28,7 @@ export class TeachService {
     return dto.movements.map((x): Edited & { was?: number } => {
       const p = products.find((y) => y.uid === x.productId);
       if (x.productId && !p) throw new BadRequestException('الصنف غير موجود');
-      return { was: x.was, direction: x.direction, productId: p?.id ?? null, item: p?.name ?? x.item.trim(), qty: x.qty, unit: x.unit?.trim() || null, vehicleNo: x.vehicleNo?.trim() || null, partyName: x.partyName?.trim() || null };
+      return { was: x.was, direction: x.direction, productId: p?.id ?? null, item: p?.name ?? x.item.trim(), qty: x.qty, unit: x.unit?.trim() || null, price: x.price ?? null, vehicleNo: x.vehicleNo?.trim() || null, partyName: x.partyName?.trim() || null };
     });
   }
 
@@ -49,11 +50,13 @@ export class TeachService {
         await tx.waMovement.createMany({
           data: after.map(({ was, ...x }) => {
             const b = was === undefined ? undefined : m.movements[was];
-            return { ...x, messageId: m.id, rawItem: b?.rawItem ?? x.item, rawQty: b?.rawQty ?? x.qty, rawUnit: b ? b.rawUnit : x.unit, guessId: b?.guessId ?? null };
+            return { ...x, messageId: m.id, rawItem: b?.rawItem ?? x.item, rawQty: b?.rawQty ?? x.qty, rawUnit: b ? b.rawUnit : x.unit, rawPrice: b ? b.rawPrice : x.price, guessId: b?.guessId ?? null };
           }),
         });
       }
-      await tx.waGroupMessage.update({ where: { id: m.id }, data: { typed, corrected: true, goods: !!after.length, readStatus: 'READ', question: null } });
+      await tx.waGroupMessage.update({ where: { id: m.id }, data: {
+        typed, docNo: dto.docNo === undefined ? undefined : cleanNo(dto.docNo), docDate: dto.docDate, docTotal: dto.docTotal, corrected: true, goods: !!after.length, readStatus: 'READ', question: null,
+      } });
       for (const r of rules) await this.learn(tx, m.groupId, r);
     });
     return { learned: rules.map((r) => r.text), updated: rules.length ? await this.reapply(m.groupId) : 0 };
@@ -73,8 +76,8 @@ export class TeachService {
     let n = 0;
     for (const r of rows) {
       const x = applyRules({ ...r, productId: r.guessId }, rules, products);
-      if (x.productId === r.productId && x.item === r.item && x.qty === r.qty && x.unit === r.unit) continue;
-      await this.prisma.waMovement.update({ where: { id: r.id }, data: { productId: x.productId, item: x.item, qty: x.qty, unit: x.unit } });
+      if (x.productId === r.productId && x.item === r.item && x.qty === r.qty && x.unit === r.unit && x.price === r.price) continue;
+      await this.prisma.waMovement.update({ where: { id: r.id }, data: { productId: x.productId, item: x.item, qty: x.qty, unit: x.unit, price: x.price } });
       n++;
     }
     return n;
@@ -102,7 +105,6 @@ export class TeachService {
   /** قراءة آخر أسبوع من جديد بعد تغيير التعليمات. ما راجعه المستخدم أو سجّله يبقى. */
   async reread(uid: string) {
     const g = await this.groups.find(uid);
-    if (!this.reading.configured) throw new BadRequestException('القراءة التلقائية غير مفعّلة');
     const { count } = await this.prisma.waGroupMessage.updateMany({
       where: { groupId: g.id, corrected: false, revoked: false, sentAt: { gte: new Date(Date.now() - REREAD_DAYS * 86_400_000) }, movements: { none: DONE } },
       data: { readStatus: 'PENDING', attempts: 0, question: null },

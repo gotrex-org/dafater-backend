@@ -3,6 +3,7 @@ import { localDayOf, localDayRange } from '../../../common/local-day';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { WaLinkService } from '../link/wa-link.service';
 import type { Direction } from '../read/rules';
+import { sameDoc } from '../read/paper';
 import { ReadingService } from '../read/reading.service';
 import { norm, round3 } from '../text';
 import { compare, type Recorded, type Told } from './compare';
@@ -11,8 +12,10 @@ import type { GroupMessagesDto, PeriodDto, UpdateGroupDto } from './dto';
 const PAGE = 40;
 const DAY = 86_400_000;
 const LIVE = { revoked: false } as const;
+/** بضاعة قُرئت ولم تُسجل ولم يُقرر أنها لا تُسجل */
+const OPEN = { ...LIVE, movements: { some: { recordType: null } } };
 const MOVEMENT = {
-  uid: true, direction: true, rawItem: true, rawQty: true, rawUnit: true, item: true, qty: true, unit: true, vehicleNo: true, partyName: true,
+  uid: true, direction: true, rawItem: true, rawQty: true, rawUnit: true, item: true, qty: true, unit: true, price: true, vehicleNo: true, partyName: true,
   recordType: true, recordUid: true, product: { select: { uid: true, name: true } },
 } as const;
 const shiftDay = (day: string, n: number) => new Date(Date.parse(day) + n * DAY);
@@ -28,16 +31,17 @@ export class GroupsService {
   }
 
   async list() {
-    const [groups, review, digests, counts] = await Promise.all([
+    const [groups, review, digests, counts, open] = await Promise.all([
       this.prisma.waGroup.findMany({ where: { active: true }, orderBy: { id: 'asc' }, include: { warehouse: { select: { uid: true, name: true } } } }),
       this.prisma.waGroupMessage.groupBy({ by: ['groupId'], where: { ...LIVE, readStatus: 'UNCLEAR' }, _count: { _all: true } }),
       this.prisma.waDigest.findMany({ orderBy: { day: 'desc' }, distinct: ['groupId'], select: { groupId: true, day: true, text: true } }),
       this.prisma.waGroupMessage.groupBy({ by: ['groupId'], where: LIVE, _count: { _all: true }, _max: { sentAt: true } }),
+      this.prisma.waGroupMessage.groupBy({ by: ['groupId'], where: OPEN, _count: { _all: true } }),
     ]);
     return groups.map(({ createdAt: _c, updatedAt: _u, active: _a, ...g }) => {
       const d = digests.find((x) => x.groupId === g.id);
       const c = counts.find((x) => x.groupId === g.id);
-      return { ...g, messages: c?._count._all ?? 0, lastAt: c?._max.sentAt ?? null, review: review.find((r) => r.groupId === g.id)?._count._all ?? 0, digest: d ? { day: d.day, text: d.text } : null };
+      return { ...g, messages: c?._count._all ?? 0, lastAt: c?._max.sentAt ?? null, open: open.find((x) => x.groupId === g.id)?._count._all ?? 0, review: review.find((r) => r.groupId === g.id)?._count._all ?? 0, digest: d ? { day: d.day, text: d.text } : null };
     });
   }
 
@@ -83,26 +87,34 @@ export class GroupsService {
     const rows = await this.prisma.waGroupMessage.findMany({
       where: {
         groupId: g.id,
-        ...(q.show === 'goods' ? { goods: true } : q.show === 'unclear' ? { readStatus: 'UNCLEAR', revoked: false } : {}),
+        ...(q.show === 'goods' ? { goods: true } : q.show === 'unclear' ? { readStatus: 'UNCLEAR', revoked: false } : q.show === 'open' ? OPEN : {}),
         ...(at ? { OR: [{ sentAt: { lt: at.sentAt } }, { sentAt: at.sentAt, id: { lt: at.id } }] } : {}),
       },
       orderBy: [{ sentAt: 'desc' }, { id: 'desc' }], take: PAGE + 1, select: this.shape,
     });
-    return { hasMore: rows.length > PAGE, data: rows.slice(0, PAGE).reverse().map(this.view) };
+    return { hasMore: rows.length > PAGE, data: await this.views(rows.slice(0, PAGE).reverse()) };
   }
 
   async message(uid: string) {
     const m = await this.prisma.waGroupMessage.findUnique({ where: { uid }, select: this.shape });
     if (!m) throw new NotFoundException('الرسالة غير موجودة');
-    return this.view(m);
+    return (await this.views([m]))[0];
   }
 
   private readonly shape = {
-    uid: true, senderName: true, fromMe: true, type: true, text: true, typed: true, sentAt: true, edited: true, revoked: true, readStatus: true, goods: true,
+    id: true, uid: true, docNo: true, docDate: true, docTotal: true, senderName: true, fromMe: true, type: true, text: true, typed: true, sentAt: true, edited: true, revoked: true, readStatus: true, goods: true,
     question: true, corrected: true, mediaMime: true, mediaName: true, mediaError: true, file: { select: { size: true } },
     movements: { select: MOVEMENT, orderBy: { id: 'asc' as const } },
   };
-  private readonly view = <T extends { file: { size: number } | null }>({ file, ...m }: T) => ({ ...m, hasFile: !!file });
+
+  /** ومعها `sameDoc`: وقت رسالة أخرى سُجلت بنفس رقم الإذن. */
+  private async views<T extends { id: number; docNo: string | null; sentAt: Date; movements: { partyName: string | null }[]; file: { size: number } | null }>(rows: T[]) {
+    const recorded = rows.some((m) => m.docNo) ? await this.prisma.waGroupMessage.findMany({
+      where: { ...LIVE, docNo: { in: rows.flatMap((m) => m.docNo ?? []) }, movements: { some: { recordUid: { not: null } } } },
+      orderBy: { sentAt: 'desc' }, select: { id: true, docNo: true, sentAt: true, movements: { select: { partyName: true } } },
+    }) : [];
+    return rows.map((m) => { const { file, id: _id, ...rest } = m; return { ...rest, hasFile: !!file, sameDoc: sameDoc(m, recorded) }; });
+  }
 
   async file(uid: string) {
     const m = await this.prisma.waGroupMessage.findUnique({ where: { uid }, select: { mediaMime: true, mediaName: true, file: true } });

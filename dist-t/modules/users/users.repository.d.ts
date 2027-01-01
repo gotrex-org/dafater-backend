@@ -1,0 +1,132 @@
+import { PrismaService } from '../../prisma/prisma.service';
+import { PaginationQueryDto } from '../../common/dto/pagination.dto';
+export declare class UsersRepository {
+    private prisma;
+    constructor(prisma: PrismaService);
+    findAll(q: PaginationQueryDto): Promise<import("../../common/pagination").Paginated<{
+        id: number;
+        uid: string;
+        name: string;
+        createdAt: Date;
+        updatedAt: Date;
+        partyId: number | null;
+        role: import(".prisma/client").$Enums.UserRole;
+        username: string | null;
+        pinHash: string;
+        admin: boolean;
+        isPrimary: boolean;
+        views: string[];
+        ledgerPartyIds: string[];
+        treasuryIds: string[];
+        notifyTreasuryIds: string[];
+        closeTreasuryIds: string[];
+        recentCashTargets: string[];
+        recentCategoryIds: string[];
+        recentTreasuryIds: string[];
+        tokenVersion: number;
+        lastSeenAt: Date | null;
+    }>>;
+    findPartyByUid(uid: string): import(".prisma/client").Prisma.Prisma__PartyClient<{
+        id: number;
+        uid: string;
+        name: string;
+        hidden: boolean;
+        createdAt: Date;
+        updatedAt: Date;
+        type: import(".prisma/client").$Enums.PartyType | null;
+        currency: import(".prisma/client").$Enums.Currency;
+        note: string | null;
+        linkedPartyId: number | null;
+        role: import(".prisma/client").$Enums.PartyRole;
+        phone: string | null;
+        opening: number;
+        isDirectSale: boolean;
+        clearanceSupplierId: number | null;
+    }, never, import("@prisma/client/runtime/library").DefaultArgs>;
+    findByUid(uid: string): import(".prisma/client").Prisma.Prisma__UserClient<{
+        id: number;
+        uid: string;
+        isPrimary: boolean;
+        views: string[];
+    } | null, null, import("@prisma/client/runtime/library").DefaultArgs>;
+    create(data: any): import(".prisma/client").Prisma.Prisma__UserClient<{
+        party: {
+            uid: string;
+            name: string;
+        } | null;
+    } & {
+        id: number;
+        uid: string;
+        name: string;
+        createdAt: Date;
+        updatedAt: Date;
+        partyId: number | null;
+        role: import(".prisma/client").$Enums.UserRole;
+        username: string | null;
+        pinHash: string;
+        admin: boolean;
+        isPrimary: boolean;
+        views: string[];
+        ledgerPartyIds: string[];
+        treasuryIds: string[];
+        notifyTreasuryIds: string[];
+        closeTreasuryIds: string[];
+        recentCashTargets: string[];
+        recentCategoryIds: string[];
+        recentTreasuryIds: string[];
+        tokenVersion: number;
+        lastSeenAt: Date | null;
+    }, never, import("@prisma/client/runtime/library").DefaultArgs>;
+    update(id: string, data: any): import(".prisma/client").Prisma.Prisma__UserClient<{
+        party: {
+            uid: string;
+            name: string;
+        } | null;
+    } & {
+        id: number;
+        uid: string;
+        name: string;
+        createdAt: Date;
+        updatedAt: Date;
+        partyId: number | null;
+        role: import(".prisma/client").$Enums.UserRole;
+        username: string | null;
+        pinHash: string;
+        admin: boolean;
+        isPrimary: boolean;
+        views: string[];
+        ledgerPartyIds: string[];
+        treasuryIds: string[];
+        notifyTreasuryIds: string[];
+        closeTreasuryIds: string[];
+        recentCashTargets: string[];
+        recentCategoryIds: string[];
+        recentTreasuryIds: string[];
+        tokenVersion: number;
+        lastSeenAt: Date | null;
+    }, never, import("@prisma/client/runtime/library").DefaultArgs>;
+    count(): import(".prisma/client").Prisma.PrismaPromise<number>;
+    remove(id: string): import(".prisma/client").Prisma.Prisma__UserClient<{
+        id: number;
+        uid: string;
+        name: string;
+        createdAt: Date;
+        updatedAt: Date;
+        partyId: number | null;
+        role: import(".prisma/client").$Enums.UserRole;
+        username: string | null;
+        pinHash: string;
+        admin: boolean;
+        isPrimary: boolean;
+        views: string[];
+        ledgerPartyIds: string[];
+        treasuryIds: string[];
+        notifyTreasuryIds: string[];
+        closeTreasuryIds: string[];
+        recentCashTargets: string[];
+        recentCategoryIds: string[];
+        recentTreasuryIds: string[];
+        tokenVersion: number;
+        lastSeenAt: Date | null;
+    }, never, import("@prisma/client/runtime/library").DefaultArgs>;
+}

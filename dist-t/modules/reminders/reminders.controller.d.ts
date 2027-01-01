@@ -1,0 +1,90 @@
+import { CreateReminderDto, UpdateReminderDto } from './dto/reminders.dto';
+import { RemindersService } from './reminders.service';
+export declare class RemindersController {
+    private service;
+    constructor(service: RemindersService);
+    findAll(user: any): Promise<any[]>;
+    dueCount(user: any): Promise<{
+        count: number;
+    }>;
+    create(dto: CreateReminderDto, user: any): import(".prisma/client").Prisma.Prisma__ReminderClient<{
+        id: number;
+        uid: string;
+        createdAt: Date;
+        updatedAt: Date;
+        kind: import(".prisma/client").$Enums.ReminderKind;
+        date: Date | null;
+        note: string | null;
+        amount: number;
+        recurrence: import(".prisma/client").$Enums.ReminderRecurrence;
+        title: string;
+        dayOfMonth: number | null;
+        doneMonth: string | null;
+        doneAt: Date | null;
+        ownerId: number;
+    }, never, import("@prisma/client/runtime/library").DefaultArgs>;
+    update(id: string, dto: UpdateReminderDto, user: any): Promise<{
+        id: number;
+        uid: string;
+        createdAt: Date;
+        updatedAt: Date;
+        kind: import(".prisma/client").$Enums.ReminderKind;
+        date: Date | null;
+        note: string | null;
+        amount: number;
+        recurrence: import(".prisma/client").$Enums.ReminderRecurrence;
+        title: string;
+        dayOfMonth: number | null;
+        doneMonth: string | null;
+        doneAt: Date | null;
+        ownerId: number;
+    }>;
+    markDone(id: string, user: any): Promise<{
+        id: number;
+        uid: string;
+        createdAt: Date;
+        updatedAt: Date;
+        kind: import(".prisma/client").$Enums.ReminderKind;
+        date: Date | null;
+        note: string | null;
+        amount: number;
+        recurrence: import(".prisma/client").$Enums.ReminderRecurrence;
+        title: string;
+        dayOfMonth: number | null;
+        doneMonth: string | null;
+        doneAt: Date | null;
+        ownerId: number;
+    }>;
+    undo(id: string, user: any): Promise<{
+        id: number;
+        uid: string;
+        createdAt: Date;
+        updatedAt: Date;
+        kind: import(".prisma/client").$Enums.ReminderKind;
+        date: Date | null;
+        note: string | null;
+        amount: number;
+        recurrence: import(".prisma/client").$Enums.ReminderRecurrence;
+        title: string;
+        dayOfMonth: number | null;
+        doneMonth: string | null;
+        doneAt: Date | null;
+        ownerId: number;
+    }>;
+    remove(id: string, user: any): Promise<{
+        id: number;
+        uid: string;
+        createdAt: Date;
+        updatedAt: Date;
+        kind: import(".prisma/client").$Enums.ReminderKind;
+        date: Date | null;
+        note: string | null;
+        amount: number;
+        recurrence: import(".prisma/client").$Enums.ReminderRecurrence;
+        title: string;
+        dayOfMonth: number | null;
+        doneMonth: string | null;
+        doneAt: Date | null;
+        ownerId: number;
+    }>;
+}

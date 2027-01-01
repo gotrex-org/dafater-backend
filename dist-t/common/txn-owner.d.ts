@@ -1,0 +1,20 @@
+type OwnedTxn = {
+    type?: string | null;
+    groupId?: string | null;
+    clearanceAgentId?: number | null;
+    invoiceId?: number | null;
+    dealId?: number | null;
+    returnId?: number | null;
+    discountId?: number | null;
+    contractorTripId?: number | null;
+    contractorLoadId?: number | null;
+    partnerItemId?: number | null;
+    partnerCapitalId?: number | null;
+    partnerPaymentId?: number | null;
+    partnerVehicleId?: number | null;
+    partnerManifestId?: number | null;
+    partnerTruckId?: number | null;
+    manifestAuto?: string | null;
+};
+export declare function txnOwner(t: OwnedTxn): string | null;
+export {};

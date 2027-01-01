@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import * as QRCode from 'qrcode';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { ReadingService } from '../read/reading.service';
+import { ReadingService, WAITING } from '../read/reading.service';
 import { IngestService } from '../receive/ingest.service';
 import { intlPhone } from '../text';
 import { RealBrowser, type Session, type WaBrowser } from './wa-browser';
@@ -60,6 +60,7 @@ export class WaLinkService implements OnModuleInit, OnModuleDestroy {
       // من يستخدم الكود يربط رقمه، فلا يظهر لغير من له الربط
       qr: linker && this.qr ? await QRCode.toDataURL(this.qr, { margin: 1, width: 320 }) : null,
       code: linker ? this.code : null,
+      waiting: await this.prisma.waGroupMessage.count({ where: { ...WAITING, readStatus: { in: ['PENDING', 'FAILED'] }, group: { active: true } } }),
       reader: this.reading.configured, readerError: this.reading.lastError, reading: this.reading.busy,
     };
   }
