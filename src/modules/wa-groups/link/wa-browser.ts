@@ -2,12 +2,14 @@ import { mkdir, readFile, rm } from 'node:fs/promises';
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
 import { toMessages, type ChatMessage, type Row } from '../receive/chat-message';
 import { norm } from '../text';
-import { PAGE, chatKind, readRows } from './page-reader';
+import { PAGE, chatKind, linkCode, readRows } from './page-reader';
 
-export type Entered = 'in' | 'qr' | 'waiting';
+export type Entered = 'in' | 'qr' | 'code' | 'waiting';
 export type Found = { status: 'FOUND' | 'NOT_GROUP' } | { status: 'NOT_FOUND'; similar: string[] };
 export interface Session {
-  state(): Promise<{ at: Entered; qr?: string }>;
+  state(): Promise<{ at: Entered; qr?: string; code?: string }>;
+  /** من شاشة الكود: يطلب الربط برقم الموبايل، فيظهر كود يُكتب على الموبايل. */
+  usePhone(phone: string): Promise<void>;
   phone(): Promise<string | null>;
   /** يبحث بالاسم ويفتح الجروب. لا يفتح محادثة اسمها مختلف. */
   find(name: string): Promise<Found>;
@@ -22,7 +24,7 @@ const MAX_FILE = 25 * 1024 * 1024;
 const MAX_SCROLLS = 80;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** متصفح عادي بنافذة يفتح واتساب ويب. للقراءة فقط: لا يكتب إلا في خانة البحث. */
+/** متصفح عادي بنافذة يفتح واتساب ويب. للقراءة فقط: لا يكتب إلا في خانة البحث ورقم الربط. */
 export class RealBrowser implements WaBrowser {
   private get dir() { return process.env.WA_PROFILE_DIR ?? ''; }
   get configured() { return !!process.env.WA_BROWSER_PATH && !!this.dir; }
@@ -49,10 +51,33 @@ export class RealBrowser implements WaBrowser {
 class PageSession implements Session {
   constructor(private context: BrowserContext, private page: Page) {}
 
-  async state(): Promise<{ at: Entered; qr?: string }> {
+  async state(): Promise<{ at: Entered; qr?: string; code?: string }> {
     if (await this.page.locator(PAGE.chats).count()) return { at: 'in' };
     const qr = await this.page.locator(PAGE.qr).first().getAttribute('data-ref', { timeout: 500 }).catch(() => null);
-    return qr ? { at: 'qr', qr } : { at: 'waiting' };
+    if (qr) return { at: 'qr', qr };
+    const code = await this.page.evaluate(linkCode).catch(() => null);
+    return code ? { at: 'code', code } : { at: 'waiting' };
+  }
+
+  /** الصفحة تعيد كتابة الخانة أول ظهورها، فنكتب خانة خانة ونراجع ما كُتب. كود الدولة في الرقم يختار الدولة. */
+  async typePhone(phone: string) {
+    await this.page.locator(PAGE.byPhone).first().click();
+    const input = this.page.locator(PAGE.phone).first();
+    for (let i = 0; i < 3; i++) {
+      await wait(700);
+      await input.click();
+      await input.press('Control+A');
+      await input.press('Backspace');
+      await input.pressSequentially(`+${phone}`, { delay: 80 });
+      await wait(300);
+      if ((await input.inputValue()).replace(/\D/g, '') === phone) return;
+    }
+    throw new Error('لم يُكتب رقم الربط');
+  }
+
+  async usePhone(phone: string) {
+    await this.typePhone(phone);
+    await this.page.locator(PAGE.phoneScreen).getByRole('button', { name: 'Next', exact: true }).click();
   }
 
   async phone() {

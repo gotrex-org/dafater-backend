@@ -1,11 +1,15 @@
 <!doctype html><meta charset="utf-8"><style>#h{height:300px;overflow:auto}[data-id]{min-height:70px}</style>
-<div id="qr" data-ref="QR-TEXT"><canvas></canvas></div>
+<div id="qr" data-ref="QR-TEXT"><canvas></canvas></div><div role="button" data-testid="link_device_qr_phone_number_link" onclick="byPhone()">Log in with phone number</div>
 <script>
 const day='30/12/2026',chats={
  'مخزن الرئيسي':{g:1,n:60},'مخزن الرئيسي القديم':{g:1,n:3},'محمد':{g:0,n:3},'عائلتي':{g:1,n:3}};
 window.opened=[];window.typed=[];
 const px='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 let blob;fetch(px).then(r=>r.blob()).then(b=>blob=URL.createObjectURL(b));
+let auto;function enter(){localStorage.in=1;localStorage.setItem('last-wid-md','"201001112223:5@c.us"');document.body.innerHTML='جاري التحميل';setTimeout(start,1200)}
+function byPhone(){clearTimeout(auto);document.body.innerHTML='<div data-testid="link-device-phone-number-entry-screen"><button>Egypt</button><input data-testid="phone-number-input" value="+20 "><button id="n">Next</button></div>';
+ document.getElementById('n').onclick=()=>{const v=document.querySelector('input').value;if(v!=='+201001112223')return;const cells=[...'AB12CD3E'].map(c=>'<span>'+c+'</span>').join('');
+  document.body.innerHTML=location.hash==='#cells'?cells:'<div data-link-code="A,B,1,2,C,D,3,E">'+cells+'</div>';setTimeout(enter,2500)}}
 function start(){document.body.innerHTML='<div id="side"><div role="textbox" contenteditable="true" id="s"></div><div id="pane-side"></div></div><div id="main"></div>';
  const s=document.getElementById('s');const list=q=>{document.getElementById('pane-side').innerHTML='';for(const n in chats)if(!q||n.includes(q)){const e=document.createElement('span');e.title=n;e.textContent=n;e.style.display='block';e.onclick=()=>open(n);document.getElementById('pane-side').append(e)}};
  s.oninput=()=>setTimeout(()=>list(s.textContent.trim()),300);list('');}
@@ -20,5 +24,5 @@ function msg(n,i){const c=chats[n],id=`false_${c.g?'12@g.us':'2010@c.us'}_M${i}_
 function open(n){opened.push(n);const c=chats[n];document.getElementById('main').innerHTML=`<header><span title="${n}">${n}</span></header><div id="h"></div><footer><div role="textbox" contenteditable="true" id="box"></div></footer>`;
  document.getElementById('box').oninput=e=>typed.push(e.data);const h=document.getElementById('h');let a=Math.max(0,c.n-30),b=c.n-12;if(b<=a)b=c.n;for(let i=a;i<b;i++)h.append(msg(n,i));
  let busy=0;h.onscroll=()=>{if(busy)return;if(h.scrollTop<150&&a>0){busy=1;setTimeout(()=>{for(let k=0;k<10&&a>0;k++)h.prepend(msg(n,--a));busy=0},200)}else if(b<c.n&&h.scrollHeight-h.scrollTop-h.clientHeight<100){busy=1;setTimeout(()=>{for(let k=0;k<6&&b<c.n;k++)h.append(msg(n,b++));busy=0},200)}};h.scrollTop=0;}
-if(localStorage.in)start();else setTimeout(()=>{localStorage.in=1;localStorage.setItem('last-wid-md','"201001112223:5@c.us"');document.body.innerHTML='جاري التحميل';setTimeout(start,1200)},2500);
+if(localStorage.in)start();else auto=setTimeout(enter,2500);
 </script>

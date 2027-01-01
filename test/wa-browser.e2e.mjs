@@ -43,6 +43,14 @@ try {
   await s.close();
   s = await b.open(); await until(s, 'in'); await s.close();
   await b.forget();
-  s = await b.open(); await until(s, 'qr'); await s.close();
+  s = await b.open(); await until(s, 'qr');
+  for (const hash of ['', '#cells']) {
+    await s.page.evaluate((h) => { localStorage.clear(); location.hash = h; }, hash); await s.page.reload(); await until(s, 'qr');
+    await s.usePhone('201001112223');
+    assert.equal((await until(s, 'code')).code, 'AB12CD3E');
+    await until(s, 'in');
+  }
+  await s.close();
+  console.log('ok الربط برقم الموبايل: الكود يظهر ثم الدخول');
   console.log('ok الجلسة تبقى بعد الإغلاق، والفصل يمسحها');
 } catch (e) { console.error(e); process.exitCode = 1; } finally { await b.forget().catch(() => {}); web.close(); process.exit(); }

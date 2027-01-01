@@ -5,6 +5,9 @@ export const RECORD_TYPES = ['MANIFEST', 'PURCHASE', 'ADJUSTMENT', 'NONE'] as co
 export type RecordType = (typeof RECORD_TYPES)[number];
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
+/** بدون رقم: الربط بتصوير الكود */
+export class LinkDto { @IsOptional() @IsString() @MaxLength(40) phone?: string }
+
 export class AddGroupDto { @IsString() @IsNotEmpty({ message: 'اكتب اسم الجروب' }) @MaxLength(100) name: string }
 
 export class UpdateGroupDto {

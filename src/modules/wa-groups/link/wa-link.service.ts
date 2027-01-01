@@ -3,6 +3,7 @@ import * as QRCode from 'qrcode';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { ReadingService } from '../read/reading.service';
 import { IngestService } from '../receive/ingest.service';
+import { intlPhone } from '../text';
 import { RealBrowser, type Session, type WaBrowser } from './wa-browser';
 
 const MIN = 60_000;
@@ -11,7 +12,7 @@ const RETRY_AFTER = 15 * MIN;
 const FIRST_DAYS = 7;
 
 type Phase = 'idle' | 'connecting' | 'qr' | 'syncing';
-class Stop extends Error { constructor(readonly why: 'cancelled' | 'expired' | 'loggedOut' | 'slow') { super(why); } }
+class Stop extends Error { constructor(readonly why: 'cancelled' | 'expired' | 'loggedOut' | 'slow' | 'phone') { super(why); } }
 
 /** يفتح واتساب ويب كل 3 ساعات أو عند الطلب، يدخل الجروبات المكتوبة أسماؤها فقط، ينسخ رسائلها ويغلق. */
 @Injectable()
@@ -19,11 +20,12 @@ export class WaLinkService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger('WaGroups');
   /** الاختبارات تضع متصفحاً وهمياً */
   browser: WaBrowser = new RealBrowser();
-  timing = { poll: 1000, qr: 4 * MIN, open: 2 * MIN, load: 6 * MIN };
+  timing = { poll: 1000, qr: 4 * MIN, open: 2 * MIN, load: 6 * MIN, code: 45_000 };
   private timer?: ReturnType<typeof setInterval>;
   private phase: Phase = 'idle';
   private current: string | null = null;
   private qr: string | null = null;
+  private code: string | null = null;
   private stopped = false;
   private again = false;
 
@@ -51,20 +53,24 @@ export class WaLinkService implements OnModuleInit, OnModuleDestroy {
   }
   private save(data: Parameters<PrismaService['waLink']['update']>[0]['data']) { return this.prisma.waLink.update({ where: { id: 1 }, data }); }
 
-  async status(owner: boolean) {
+  async status(linker: boolean) {
     const { linked, phone, lastSyncAt, nextSyncAt, lastError } = await this.row();
     return {
       linked, phone, lastSyncAt, nextSyncAt, lastError, phase: this.phase, group: this.current, browser: this.browser.configured,
-      // من يمسح الكود يربط رقمه، فلا يظهر لغير المالك
-      qr: owner && this.qr ? await QRCode.toDataURL(this.qr, { margin: 1, width: 320 }) : null,
+      // من يستخدم الكود يربط رقمه، فلا يظهر لغير من له الربط
+      qr: linker && this.qr ? await QRCode.toDataURL(this.qr, { margin: 1, width: 320 }) : null,
+      code: linker ? this.code : null,
       reader: this.reading.configured, readerError: this.reading.lastError, reading: this.reading.busy,
     };
   }
 
-  async start() {
+  /** برقم: كود يُكتب على الموبايل. بدونه: كود يُصوَّر. */
+  async start(typed?: string) {
+    const phone = typed?.trim() ? intlPhone(typed) : undefined;
+    if (phone === null) throw new BadRequestException('رقم الموبايل غير صحيح');
     if (!this.browser.configured) throw new BadRequestException('المتصفح غير مجهّز على السيرفر');
     if ((await this.row()).linked) throw new BadRequestException('الرقم مربوط بالفعل');
-    this.background(true);
+    this.background(true, phone);
   }
 
   async sync() {
@@ -87,23 +93,23 @@ export class WaLinkService implements OnModuleInit, OnModuleDestroy {
     await this.save({ linked: false, phone: null, nextSyncAt: null, lastError: null });
   }
 
-  private background(first: boolean) {
+  private background(first: boolean, phone?: string) {
     if (this.phase !== 'idle') return;
     this.phase = 'connecting';
     this.stopped = false;
-    void this.run(first).catch((e) => this.logger.error(`واتساب: ${e?.message}`)).finally(() => {
-      this.phase = 'idle'; this.qr = null; this.current = null;
+    void this.run(first, phone).catch((e) => this.logger.error(`واتساب: ${e?.message}`)).finally(() => {
+      this.phase = 'idle'; this.qr = null; this.code = null; this.current = null;
       if (this.again) { this.again = false; void this.sync().catch(() => {}); }
     });
   }
 
-  private async run(first: boolean) {
+  private async run(first: boolean, phone?: string) {
     let session: Session | undefined;
     try {
       if (first) await this.browser.forget(); // محاولة ربط لم تكتمل لا تُستكمل
       session = await this.browser.open();
-      await this.enter(session, first);
-      this.phase = 'syncing'; this.qr = null;
+      await this.enter(session, first, phone);
+      this.phase = 'syncing'; this.qr = null; this.code = null;
       await this.save({ linked: true, lastError: null, phone: await session.phone() });
       const failed = await this.groups(session);
       const now = Date.now();
@@ -112,7 +118,8 @@ export class WaLinkService implements OnModuleInit, OnModuleDestroy {
     } catch (e: any) {
       const why = e instanceof Stop ? e.why : 'failed';
       if (why === 'cancelled') return;
-      if (why === 'expired') { await this.save({ lastError: 'لم يتم مسح الكود. حاول مرة أخرى' }); return; }
+      if (why === 'expired') { await this.save({ lastError: phone ? 'لم يُكتب الكود على الموبايل. حاول مرة أخرى' : 'لم يتم مسح الكود. حاول مرة أخرى' }); return; }
+      if (why === 'phone') { await this.save({ lastError: 'لم يرسل واتساب كود الربط. راجع الرقم، أو حاول بعد قليل' }); return; }
       if (why === 'loggedOut') { await this.save({ linked: false, nextSyncAt: null, lastError: 'تم فصل الرقم من واتساب. اربطه من جديد' }); return; }
       this.logger.error(`واتساب: ${e?.message}`);
       await this.save((await this.row()).linked
@@ -125,20 +132,26 @@ export class WaLinkService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** ينتظر ظهور المحادثات. الكود يتجدد وحده كل فترة. */
-  private async enter(session: Session, first: boolean) {
-    const { poll, qr, open, load } = this.timing;
+  private async enter(session: Session, first: boolean, phone?: string) {
+    const { poll, qr, open, load, code } = this.timing;
     const began = Date.now();
     let scanned = 0; // آخر مرة ظهر فيها الكود
     let asked = 0;
+    let typed = 0; // متى كُتب الرقم
     for (;;) {
       if (this.stopped) throw new Stop('cancelled');
       const s = await session.state();
       if (s.at === 'in') return;
-      if (s.at === 'qr') {
+      if (first && phone && s.at === 'qr' && !typed) { await session.usePhone(phone); typed = Date.now(); continue; }
+      if (typed && !scanned && s.at !== 'code' && Date.now() - typed > code) throw new Stop('phone');
+      if (s.at === 'code') {
+        scanned = Date.now(); this.code = s.code!; this.phase = 'qr';
+        if (Date.now() - began > qr) throw new Stop('expired');
+      } else if (s.at === 'qr' && !typed) {
         scanned = Date.now();
         if (first) { this.qr = s.qr!; this.phase = 'qr'; if (Date.now() - began > qr) throw new Stop('expired'); }
         else if (++asked > 8) throw new Stop('loggedOut'); // قد يظهر الكود لحظة أثناء الفتح
-      } else if (this.phase === 'qr' && Date.now() - scanned > poll * 3) { this.phase = 'connecting'; this.qr = null; }
+      } else if (this.phase === 'qr' && Date.now() - scanned > poll * 3) { this.phase = 'connecting'; this.qr = null; this.code = null; }
       if (s.at === 'waiting' && Date.now() - Math.max(began, scanned) > (first && scanned ? load : open)) throw new Stop('slow');
       await new Promise((r) => setTimeout(r, poll));
     }

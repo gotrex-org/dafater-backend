@@ -1,6 +1,7 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { seesTasks } from '../modules/daily-tasks/tasks-access';
+import { linksWa } from '../modules/wa-groups/wa-access';
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../prisma/prisma.service';
 import { LoginDto } from './dto/login.dto';
@@ -73,6 +74,7 @@ export class AuthService {
         role: user.role,
         settlementLinked: !!user.partner,
         seesTasks: seesTasks(user),
+        linksWa: linksWa(user),
         ...(user.party ? { partyId: user.party.uid, partyName: user.party.name } : {}),
       },
     };

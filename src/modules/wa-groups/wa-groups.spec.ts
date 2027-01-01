@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { compare, type Recorded, type Told } from './manage/compare';
 import { applyRules, suggestRules, type RawMovement, type RuleData } from './read/rules';
 import { parseStamp, toMessages, type Row } from './receive/chat-message';
-import { latinDigits } from './text';
+import { intlPhone, latinDigits } from './text';
+import { linksWa } from './wa-access';
 
 const products = [{ id: 1, name: 'زيت عافية 1 لتر', unit: 'كرتونة' }, { id: 2, name: 'أرز الضحى', unit: 'شيكارة' }, { id: 3, name: 'سكر', unit: null }];
 const raw = (o: Partial<RawMovement> = {}): RawMovement => ({ direction: 'IN', rawItem: 'زيت', rawQty: 3, rawUnit: 'بلتة', vehicleNo: null, partyName: null, ...o });
@@ -15,6 +16,20 @@ test('تصحيح مرة واحدة يثبت: الاسم والوحدة معاً 
   assert.deepEqual(rules.map((r) => r.text), ['«زيت» = زيت عافية 1 لتر', 'بلتة زيت عافية 1 لتر = 40 كرتونة']);
   const next = applyRules(raw({ rawQty: 5 }), rules.map((r) => r.data), products);
   assert.deepEqual([next.productId, next.qty, next.unit], [1, 200, 'كرتونة']);
+});
+
+test('رقم الربط يُكتب بأي شكل', () => {
+  for (const s of ['+20 100 1234567', '01001234567', '٠١٠٠١٢٣٤٥٦٧', '00201001234567', '+20 0100 123 4567', '1001234567']) assert.equal(intlPhone(s), '201001234567', s);
+  assert.equal(intlPhone('+966 50 123 4567'), '966501234567');
+  for (const s of ['', '0100123', 'abc', '0100123456789012345']) assert.equal(intlPhone(s), null, s);
+});
+
+test('الربط للمالك ومازن عامر بصلاحية واتساب فقط', () => {
+  assert.equal(linksWa({ name: 'يوسف', isPrimary: true }), true);
+  assert.equal(linksWa({ name: 'مازن  عامر ', views: ['whatsapp'] }), true);
+  assert.equal(linksWa({ name: 'مازن عامر', views: [] }), false);
+  assert.equal(linksWa({ name: 'محمود', views: ['whatsapp'] }), false);
+  assert.equal(linksWa({ name: 'مازن عامر', role: 'CUSTOMER', views: ['whatsapp'] }), false);
 });
 
 test('وحدة صنف لا تطبق على صنف آخر', () => {

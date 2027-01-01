@@ -41,16 +41,16 @@ app.useGlobalInterceptors(new UidSerializerInterceptor());
 await app.listen(0);
 const API = (await app.getUrl()).replace('[::1]', 'localhost');
 const db = app.get(PrismaService); const link = app.get(WaLinkService); const reading = app.get(ReadingService);
-link.timing = { poll: 40, qr: 5000, open: 1500, load: 5000 };
+link.timing = { poll: 40, qr: 5000, open: 1500, load: 5000, code: 400 };
 
 // ---- واتساب وهمي: script يصف ما يحدث في كل فتح
 const NAME = 'مخزن التجربة';
-let nextId = 0; let script; let forgets = 0; const finds = [];
+let nextId = 0; let script; let forgets = 0; const finds = []; const phones = [];
 const msg = (text, o = {}) => ({ waId: o.id ?? `T${++nextId}`, sender: 'سيد', fromMe: false, type: 'text', text, sentAt: new Date(o.at ?? Date.now()), revoked: false, fileName: null, ...o.more });
 link.browser = { configured: true, forget: async () => { forgets++; }, open: async () => {
   if (script.fail) throw new Error('المتصفح');
   let i = 0; const states = script.states ?? [{ at: 'in' }];
-  return { state: async () => states[Math.min(i++, states.length - 1)], phone: async () => '201000000000', close: async () => {},
+  return { state: async () => states[Math.min(i++, states.length - 1)], usePhone: async (p) => { phones.push(p); i = 0; states.splice(0, states.length, ...(script.afterPhone ?? [{ at: 'waiting' }])); }, phone: async () => '201000000000', close: async () => {},
     find: async (n) => { finds.push(n); return n === NAME ? { status: 'FOUND' } : n === 'محمد' ? { status: 'NOT_GROUP' } : { status: 'NOT_FOUND', similar: n === 'التجربة' ? [NAME] : [] }; },
     read: async () => { if (script.readFail) throw new Error('الصفحة'); return script.list ?? []; } };
 } };
@@ -78,6 +78,36 @@ try {
   assert.deepEqual((await Promise.all(Array.from({ length: 12 }, () => j('/wa-groups/link')))).map((r) => r.status), Array(12).fill(200));
   assert.equal((await j('/wa-groups/sync', { method: 'POST' })).status, 400);
   ok('بدون دخول 401، والتحديث قبل الربط مرفوض');
+
+  // ربط برقم الموبايل: رقم خطأ، وواتساب لا يرسل كوداً، ثم كود ودخول، ومن حساب مازن عامر
+  const mazen = await db.user.create({ data: { name: 'مازن عامر', username: `mazen-${Date.now()}`, pinHash: (await db.user.findFirst({ where: { username } })).pinHash, views: [] } });
+  const enter = async () => (await j('/auth/login', { method: 'POST', body: { username: mazen.username, password }, token: '' })).data;
+  assert.equal((await j('/wa-groups/link', { method: 'POST', token: (await enter()).token })).status, 403);
+  await db.user.update({ where: { id: mazen.id }, data: { views: ['whatsapp'] } });
+  const his = await enter(); assert.equal(his.user.linksWa, true);
+  const link1 = (phone) => j('/wa-groups/link', { method: 'POST', body: { phone }, token: his.token });
+  assert.equal((await link1('0100')).status, 400);
+  script = { states: [{ at: 'qr', qr: 'Q' }] };
+  await link1('0100 123 4567'); await idle();
+  assert.match((await good('/wa-groups/link')).lastError, /لم يرسل واتساب كود الربط/);
+  script = { states: [{ at: 'waiting' }, { at: 'qr', qr: 'Q' }], afterPhone: [{ at: 'waiting' }, ...Array(20).fill({ at: 'code', code: 'AB12CD3E' }), { at: 'waiting' }, { at: 'in' }] };
+  assert.equal((await link1('+20 100 1234567')).status, 204);
+  const shown = await until(async () => { const s = (await j('/wa-groups/link', { token: his.token })).data; return s.code && s; }, 'الكود');
+  assert.deepEqual([shown.code, shown.qr], ['AB12CD3E', null]);
+  await until(async () => (await good('/wa-groups/link')).linked, 'الربط بالرقم'); await idle();
+  assert.equal((await good('/wa-groups/link')).code, null);
+  assert.deepEqual(phones, ['201001234567', '201001234567']);
+  assert.equal((await j('/wa-groups/link', { method: 'DELETE', token: his.token })).status, 204);
+  assert.equal((await good('/wa-groups/link')).linked, false);
+  await j('/wa-groups/groups', { method: 'POST', body: { name: 'جروب مازن' }, token: his.token });
+  const mine = (await good('/wa-groups/groups')).find((x) => x.name === 'جروب مازن');
+  assert.equal((await j(`/wa-groups/groups/${mine.id}`, { method: 'DELETE', token: his.token })).status, 204);
+  assert.ok(!(await good('/wa-groups/groups')).some((x) => x.name === 'جروب مازن'));
+  assert.equal((await j(`/wa-groups/groups/${mine.id}/rules/x`, { method: 'DELETE', token: his.token })).status, 202); // أي حذف آخر ينتظر المالك
+  await db.user.update({ where: { id: mazen.id }, data: { name: 'اسم آخر' } });
+  assert.equal((await j('/wa-groups/link', { method: 'POST', token: his.token })).status, 403);
+  await db.user.delete({ where: { id: mazen.id } });
+  ok('الربط برقم الموبايل من حساب مازن عامر، ومرفوض لغيره');
 
   // ربط
   await good('/wa-groups/groups', { method: 'POST', body: { name: `  ${NAME} ` } });

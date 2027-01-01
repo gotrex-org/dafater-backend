@@ -4,12 +4,24 @@ import type { Row } from '../receive/chat-message';
 export const PAGE = {
   chats: '#pane-side',
   qr: '[data-ref]',
+  byPhone: '[data-testid=link_device_qr_phone_number_link]',
+  phoneScreen: '[data-testid=link-device-phone-number-entry-screen]',
+  phone: '[data-testid=phone-number-input]',
   search: '#side [role=textbox], #side input',
   title: '#pane-side span[title]',
   main: '#main',
   header: '#main header',
   message: '#main [data-id]',
 };
+
+/** يعمل داخل الصفحة: كود الربط برقم الموبايل (8 خانات)، أو null. */
+export function linkCode(): string | null {
+  if (document.querySelector('#pane-side, [data-ref], [data-testid=phone-number-input]')) return null;
+  const whole = document.querySelector('[data-link-code]')?.getAttribute('data-link-code')?.replace(/[^A-Za-z0-9]/g, '');
+  // بدون الخاصية: كل خانة في عنصر وحدها
+  const cells = [...document.querySelectorAll('span, div')].filter((e) => !e.children.length && /^[A-Z0-9]$/.test(e.textContent?.trim() ?? '')).map((e) => e.textContent!.trim()).join('');
+  return [whole, cells].find((c) => c?.length === 8)?.toUpperCase() ?? null;
+}
 
 /** يعمل داخل الصفحة: رسائل المحادثة المفتوحة الظاهرة الآن، من الأقدم إلى الأحدث. */
 export function readRows(): Row[] {

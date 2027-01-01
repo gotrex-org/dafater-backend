@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { seesTasks } from '../modules/daily-tasks/tasks-access';
+import { linksWa } from '../modules/wa-groups/wa-access';
 
 export const AUTH_USER_INCLUDE = {
   party: { select: { uid: true, id: true, name: true } },
@@ -28,6 +29,7 @@ export function toAuthUser(user: Row) {
     // مربوط باسم في التصفية — قسم التصفية بيظهر له (شوف SettlementViewerGuard)
     settlementLinked: !!user.partner,
     seesTasks: seesTasks(user),
+    linksWa: linksWa(user),
   };
 }
 
