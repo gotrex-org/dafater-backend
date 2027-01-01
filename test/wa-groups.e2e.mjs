@@ -125,7 +125,8 @@ try {
   let s = await good('/wa-groups/link');
   assert.deepEqual([s.phone, s.qr], ['201000000000', null]);
   assert.equal(new Date(s.nextSyncAt) - new Date(s.lastSyncAt), 3 * 3600_000);
-  assert.equal((await byName(NAME)).status, 'FOUND');
+  const found = await byName(NAME);
+  assert.deepEqual([found.status, found.messages, !!found.lastAt], ['FOUND', 1, true]);
   assert.equal(await db.waMovement.count(), 1);
   ok('الاسم يُكتب قبل الربط، والكود يظهر، والجروب يُوجد وتُقرأ رسائله، والقادم بعد 3 ساعات');
 

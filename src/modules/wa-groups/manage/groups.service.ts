@@ -28,14 +28,16 @@ export class GroupsService {
   }
 
   async list() {
-    const [groups, review, digests] = await Promise.all([
+    const [groups, review, digests, counts] = await Promise.all([
       this.prisma.waGroup.findMany({ where: { active: true }, orderBy: { id: 'asc' }, include: { warehouse: { select: { uid: true, name: true } } } }),
       this.prisma.waGroupMessage.groupBy({ by: ['groupId'], where: { ...LIVE, readStatus: 'UNCLEAR' }, _count: { _all: true } }),
       this.prisma.waDigest.findMany({ orderBy: { day: 'desc' }, distinct: ['groupId'], select: { groupId: true, day: true, text: true } }),
+      this.prisma.waGroupMessage.groupBy({ by: ['groupId'], where: LIVE, _count: { _all: true }, _max: { sentAt: true } }),
     ]);
     return groups.map(({ createdAt: _c, updatedAt: _u, active: _a, ...g }) => {
       const d = digests.find((x) => x.groupId === g.id);
-      return { ...g, review: review.find((r) => r.groupId === g.id)?._count._all ?? 0, digest: d ? { day: d.day, text: d.text } : null };
+      const c = counts.find((x) => x.groupId === g.id);
+      return { ...g, messages: c?._count._all ?? 0, lastAt: c?._max.sentAt ?? null, review: review.find((r) => r.groupId === g.id)?._count._all ?? 0, digest: d ? { day: d.day, text: d.text } : null };
     });
   }
 
