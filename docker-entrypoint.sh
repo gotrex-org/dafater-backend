@@ -21,5 +21,9 @@ fi
 echo "▶ Seeding database (idempotent)..."
 node dist-seed/prisma/seed.js || echo "seed skipped/failed (continuing)"
 
+# شاشة وهمية لمتصفح واتساب ويب. عطلها لا يوقف البرنامج
+rm -f /tmp/.X9-lock
+Xvfb :9 -screen 0 1280x900x24 -nolisten tcp >/dev/null 2>&1 &
+
 echo "▶ Starting API..."
 node dist/main.js

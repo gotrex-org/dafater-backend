@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><style>#h{height:300px;overflow:auto}[data-id]{min-height:70px}</style>
+<div id="qr" data-ref="QR-TEXT"><canvas></canvas></div>
+<script>
+const day='30/12/2026',chats={
+ 'مخزن الرئيسي':{g:1,n:60},'مخزن الرئيسي القديم':{g:1,n:3},'محمد':{g:0,n:3},'عائلتي':{g:1,n:3}};
+window.opened=[];window.typed=[];
+const px='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+let blob;fetch(px).then(r=>r.blob()).then(b=>blob=URL.createObjectURL(b));
+function start(){document.body.innerHTML='<div id="side"><div role="textbox" contenteditable="true" id="s"></div><div id="pane-side"></div></div><div id="main"></div>';
+ const s=document.getElementById('s');const list=q=>{document.getElementById('pane-side').innerHTML='';for(const n in chats)if(!q||n.includes(q)){const e=document.createElement('span');e.title=n;e.textContent=n;e.style.display='block';e.onclick=()=>open(n);document.getElementById('pane-side').append(e)}};
+ s.oninput=()=>setTimeout(()=>list(s.textContent.trim()),300);list('');}
+function msg(n,i){const c=chats[n],id=`false_${c.g?'12@g.us':'2010@c.us'}_M${i}_2011@c.us`,hh=String(8+Math.floor(i/6)).padStart(2,'0'),t=hh+':'+String(i%6*10).padStart(2,'0');
+ const w=document.createElement('div');w.dataset.id=id;
+ if(i==58)w.innerHTML=`<img src="${blob}" style="width:200px;height:60px"><span>${t}</span>`;
+ else if(i==57){w.innerHTML=`<span data-icon="document-pdf"></span><span title="فاتورة.pdf">فاتورة.pdf</span><button title="Download x">d</button><span>${t}</span>`;w.querySelector('button').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['%PDF-1']));a.download='f.pdf';a.click()}}
+ else if(i==56)w.innerHTML=`<span data-icon="recalled"></span>محذوفة<span>${t}</span>`;
+ else if(i==55)w.innerHTML=`<span>انضم عضو</span>`;
+ else w.innerHTML=`<div class="copyable-text" data-pre-plain-text="[${t}, ${day}] سيد: "><span class="quoted-mention">اقتباس</span><span class="selectable-text copyable-text"><span>نزل ${i} <img alt="👍"></span></span></div><span>${t}</span>`;
+ return w}
+function open(n){opened.push(n);const c=chats[n];document.getElementById('main').innerHTML=`<header><span title="${n}">${n}</span></header><div id="h"></div><footer><div role="textbox" contenteditable="true" id="box"></div></footer>`;
+ document.getElementById('box').oninput=e=>typed.push(e.data);const h=document.getElementById('h');let a=Math.max(0,c.n-30),b=c.n-12;if(b<=a)b=c.n;for(let i=a;i<b;i++)h.append(msg(n,i));
+ let busy=0;h.onscroll=()=>{if(busy)return;if(h.scrollTop<150&&a>0){busy=1;setTimeout(()=>{for(let k=0;k<10&&a>0;k++)h.prepend(msg(n,--a));busy=0},200)}else if(b<c.n&&h.scrollHeight-h.scrollTop-h.clientHeight<100){busy=1;setTimeout(()=>{for(let k=0;k<6&&b<c.n;k++)h.append(msg(n,b++));busy=0},200)}};h.scrollTop=0;}
+if(localStorage.in)start();else setTimeout(()=>{localStorage.in=1;localStorage.setItem('last-wid-md','"201001112223:5@c.us"');document.body.innerHTML='جاري التحميل';setTimeout(start,1200)},2500);
+</script>

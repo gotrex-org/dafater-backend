@@ -16,8 +16,9 @@ RUN npx tsc -p tsconfig.seed.json
 FROM node:20-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
-# Prisma needs OpenSSL on Alpine
-RUN apk add --no-cache openssl libc6-compat
+# Prisma needs OpenSSL on Alpine. chromium + xvfb: قراءة جروبات واتساب من واتساب ويب
+RUN apk add --no-cache openssl libc6-compat chromium xvfb font-noto-arabic
+ENV WA_BROWSER_PATH=/usr/bin/chromium WA_PROFILE_DIR=/data/wa-profile DISPLAY=:9
 COPY package*.json ./
 RUN npm install --omit=dev
 # generated prisma client + built app + compiled seed

@@ -5,7 +5,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { backdateNote } from '../../common/local-day';
 
 const ACTION: Record<string, string> = { POST: 'CREATE', PATCH: 'UPDATE', PUT: 'UPDATE', DELETE: 'DELETE' };
-const SKIP = new Set(['auth', 'audit', 'push', 'notifications', 'treasury-closings', 'whatsapp', 'mcp', 'claude-entries']);
+const SKIP = new Set(['auth', 'audit', 'push', 'notifications', 'treasury-closings', 'whatsapp', 'wa-groups', 'mcp', 'claude-entries']);
 
 // UID pattern (cuid / cuid2)
 const UID_RE = /^c[a-z0-9]{20,}$/;

@@ -304,6 +304,7 @@ model Warehouse {
   loans       Loan[]
   whatsappSenders WhatsAppSender[]
   whatsappSections WhatsAppSection[]
+  waGroups         WaGroup[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -345,6 +346,7 @@ model Product {
   dealItems    DealItem[]
   adjustments  Adjustment[]
   loans        Loan[]
+  waMovements  WaMovement[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1939,4 +1941,170 @@ model PendingEntry {
   updatedAt DateTime           @updatedAt
 
   @@index([userId, hash])
+}
+
+// ------------------------------ جروبات واتساب ------------------------------
+
+// رقم واتساب بزنيس المربوط (صف واحد). قراءة فقط: متصفح يفتح واتساب ويب كل 3 ساعات ثم يُغلق
+model WaLink {
+  id         Int       @id @default(1)
+  linked     Boolean   @default(false)
+  phone      String?
+  lastSyncAt DateTime?
+  nextSyncAt DateTime?
+  lastError  String?
+  updatedAt  DateTime  @updatedAt
+}
+
+enum WaRecordType {
+  MANIFEST
+  PURCHASE
+  ADJUSTMENT
+  NONE
+}
+
+// SEARCHING لم يُبحث عنه بعد · NOT_GROUP الاسم لشخص وليس لجروب
+enum WaGroupStatus {
+  SEARCHING
+  FOUND
+  NOT_FOUND
+  NOT_GROUP
+}
+
+// لا يُفتح في واتساب إلا ما كتب المستخدم اسمه هنا
+model WaGroup {
+  id           Int          @id @default(autoincrement())
+  uid          String       @unique @default(cuid())
+  name         String       @unique // كما كتبه المستخدم، وبه يبحث المتصفح
+  status       WaGroupStatus @default(SEARCHING)
+  similar      String[]     // أسماء قريبة ظهرت في البحث، ليختار منها
+  active       Boolean      @default(true)
+  readAt       DateTime?
+  warehouse    Warehouse?   @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+  warehouseId  Int?
+  instructions String       @default("")
+  recordIn     WaRecordType @default(PURCHASE)
+  recordOut    WaRecordType @default(MANIFEST)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  messages WaGroupMessage[]
+  rules    WaRule[]
+  digests  WaDigest[]
+}
+
+// PENDING ينتظر القراءة · READ تمت · UNCLEAR يحتاج المستخدم · FAILED تعذرت القراءة وتُعاد
+enum WaReadStatus {
+  PENDING
+  READ
+  UNCLEAR
+  FAILED
+}
+
+model WaGroupMessage {
+  id         Int      @id @default(autoincrement())
+  uid        String   @unique @default(cuid())
+  group      WaGroup  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  groupId    Int
+  waId       String
+  senderName String?
+  fromMe     Boolean  @default(false)
+  type       String
+  text       String?
+  typed      String? // ما كتبه المستخدم بدل الصوت أو الصورة غير الواضحة
+  sentAt     DateTime
+  edited     Boolean  @default(false)
+  revoked    Boolean  @default(false)
+
+  readStatus WaReadStatus @default(PENDING)
+  goods      Boolean      @default(false)
+  question   String? // ما لم يفهمه الـ agent
+  attempts   Int          @default(0)
+  corrected  Boolean      @default(false) // راجعها المستخدم، فلا تُعاد قراءتها
+
+  mediaMime  String?
+  mediaName  String?
+  mediaError String?
+
+  createdAt DateTime     @default(now())
+  file      WaGroupFile?
+  movements WaMovement[]
+
+  @@unique([groupId, waId])
+  @@index([groupId, sentAt])
+  @@index([groupId, readStatus])
+}
+
+model WaGroupFile {
+  messageId Int            @id
+  message   WaGroupMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  data      Bytes
+  size      Int
+}
+
+enum WaDirection {
+  IN
+  OUT
+}
+
+// raw = المكتوب في الرسالة كما هو. الباقي بعد تطبيق ما تعلمه الـ agent أو تعديل المستخدم
+model WaMovement {
+  id         Int            @id @default(autoincrement())
+  uid        String         @unique @default(cuid())
+  message    WaGroupMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  messageId  Int
+  direction  WaDirection
+  rawItem    String
+  rawQty     Float
+  rawUnit    String?
+  guessId    Int? // الصنف الذي اختاره النموذج قبل تطبيق القواعد
+  product    Product?       @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productId  Int?
+  item       String
+  qty        Float
+  unit       String?
+  vehicleNo  String?
+  partyName  String?
+  recordType WaRecordType?
+  recordUid  String? // الكشف أو الفاتورة أو التسوية بعد الحفظ
+  recordedAt DateTime?
+
+  @@index([messageId])
+  @@index([productId])
+}
+
+// ITEM اسم صنف · UNIT وحدة بكم · EXAMPLE رسالة ونتيجتها الصحيحة · NOTE تعليمات مكتوبة
+enum WaRuleKind {
+  ITEM
+  UNIT
+  EXAMPLE
+  NOTE
+}
+
+// ما تعلمه الـ agent. يبقى حتى يغيّره المستخدم
+model WaRule {
+  id        Int        @id @default(autoincrement())
+  uid       String     @unique @default(cuid())
+  group     WaGroup    @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  groupId   Int
+  kind      WaRuleKind
+  text      String // كما يظهر للمستخدم
+  key       String // يمنع تكرار نفس القاعدة: الجديدة تستبدل القديمة
+  data      Json
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  @@unique([groupId, key])
+}
+
+// ملخص يوم واحد بطريقة الجروب
+model WaDigest {
+  id        Int      @id @default(autoincrement())
+  group     WaGroup  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  groupId   Int
+  day       String // YYYY-MM-DD بتوقيت القاهرة
+  text      String
+  updatedAt DateTime @updatedAt
+
+  @@unique([groupId, day])
 }

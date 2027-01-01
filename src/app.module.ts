@@ -47,6 +47,7 @@ import { DailyTasksModule } from './modules/daily-tasks/daily-tasks.module';
 import { TreasuryClosingsModule } from './modules/treasury-closings/treasury-closings.module';
 import { McpModule } from './modules/mcp/mcp.module';
 import { WhatsAppModule } from './modules/whatsapp/whatsapp.module';
+import { WaGroupsModule } from './modules/wa-groups/wa-groups.module';
 
 @Module({
   imports: [
@@ -100,6 +101,7 @@ import { WhatsAppModule } from './modules/whatsapp/whatsapp.module';
     TreasuryClosingsModule,
     DailyTasksModule,
     WhatsAppModule,
+    WaGroupsModule,
     McpModule,
   ],
   providers: [

@@ -49,6 +49,11 @@ services:
       WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
       WHATSAPP_WABA_ID: ${WHATSAPP_WABA_ID:-}
       WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
+      # القراءة التلقائية لجروبات واتساب، ومساعد دفاتر (اختياري)
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    init: true # ينظف عمليات المتصفح بعد إغلاقه
+    volumes:
+      - wa_profile:/data # جلسة واتساب ويب: من يملكها يدخل على الحساب
     expose:
       - "4000"
     depends_on:
@@ -72,5 +77,6 @@ services:
 
 volumes:
   pgdata:
+  wa_profile:
   certbot_www:
   letsencrypt:
